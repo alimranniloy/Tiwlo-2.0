@@ -179,15 +179,21 @@ function configureSpamAssassin() {
 }
 
 function provisionDkim() {
-  const keyDirectory = `/etc/opendkim/keys/${domain}`;
+  const opendkimDir = '/etc/opendkim';
+  const keysRootDir = '/etc/opendkim/keys';
+  const keyDirectory = `${keysRootDir}/${domain}`;
   const privateKey = path.join(keyDirectory, `${selector}.private`);
   const publicRecord = path.join(keyDirectory, `${selector}.txt`);
   fs.mkdirSync(keyDirectory, { recursive: true, mode: 0o750 });
   if (!fs.existsSync(privateKey) || !fs.existsSync(publicRecord)) {
     run('opendkim-genkey', ['-b', '2048', '-D', keyDirectory, '-d', domain, '-s', selector]);
   }
+  run('chown', ['root:opendkim', opendkimDir, keysRootDir]);
+  fs.chmodSync(opendkimDir, 0o750);
+  fs.chmodSync(keysRootDir, 0o750);
   run('chown', ['-R', 'opendkim:opendkim', keyDirectory]);
-  fs.chmodSync(privateKey, 0o640);
+  fs.chmodSync(keyDirectory, 0o750);
+  fs.chmodSync(privateKey, 0o600);
 
   const dockerSubnet = process.env.TIWLO_DOCKER_SUBNET || '172.30.240.0/24';
   const trustedHosts = '/etc/opendkim/tiwlo-trusted-hosts';
@@ -208,6 +214,7 @@ function provisionDkim() {
     'UserID opendkim',
     'Canonicalization relaxed/simple',
     'Mode sv',
+    'Nameservers 1.1.1.1,8.8.8.8',
     `InternalHosts ${trustedHosts}`,
     `ExternalIgnoreList ${trustedHosts}`
   ].join('\n') + '\n';
