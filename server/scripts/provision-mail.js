@@ -211,8 +211,22 @@ function provisionDkim() {
   const dnsRecord = fs.readFileSync(publicRecord, 'utf8');
   const recordDirectory = path.join(rootDir, 'server/data/email');
   fs.mkdirSync(recordDirectory, { recursive: true, mode: 0o750 });
-  fs.writeFileSync(path.join(recordDirectory, `${selector}.txt`), dnsRecord, { mode: 0o640 });
-  fs.chmodSync(path.join(recordDirectory, `${selector}.txt`), 0o640);
+  const recordFilePath = path.join(recordDirectory, `${selector}.txt`);
+  fs.writeFileSync(recordFilePath, dnsRecord, { mode: 0o640 });
+  fs.chmodSync(recordFilePath, 0o640);
+
+  // Sync into named Docker app_data volumes so containerized app/dns services read DKIM too.
+  for (const volumeRoot of [
+    '/var/lib/docker/volumes/docker_tiwlo_app_data/_data',
+    '/var/lib/docker/volumes/tiwlo_app_data/_data'
+  ]) {
+    if (!fs.existsSync(volumeRoot)) continue;
+    const volumeEmailDir = path.join(volumeRoot, 'email');
+    fs.mkdirSync(volumeEmailDir, { recursive: true, mode: 0o750 });
+    const volumeFilePath = path.join(volumeEmailDir, `${selector}.txt`);
+    fs.writeFileSync(volumeFilePath, dnsRecord, { mode: 0o640 });
+    fs.chmodSync(volumeFilePath, 0o640);
+  }
 }
 
 function configurePostfix(mailboxProbe) {

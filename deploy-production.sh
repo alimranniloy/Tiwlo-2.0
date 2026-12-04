@@ -204,6 +204,16 @@ EOF
   node "$ROOT_DIR/server/scripts/provision-mail.js"
   unset DATABASE_URL TIWLO_DOCKER_SUBNET POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD
 
+  if [[ -d "$ROOT_DIR/server/data/email" ]]; then
+    docker compose --env-file .env --env-file docker/.env.production -f docker/docker-compose.production.yml exec -T app sh -c 'mkdir -p /app/server/data/email && chmod 750 /app/server/data/email'
+    for email_file in "$ROOT_DIR/server/data/email/"*; do
+      [[ -f "$email_file" ]] || continue
+      email_name="$(basename "$email_file")"
+      docker compose --env-file .env --env-file docker/.env.production -f docker/docker-compose.production.yml exec -T app sh -c "cat > \"/app/server/data/email/${email_name}\" && chmod 640 \"/app/server/data/email/${email_name}\"" < "$email_file"
+    done
+    docker compose --env-file .env --env-file docker/.env.production -f docker/docker-compose.production.yml exec -T app node -e 'import("./server/db/postgres.js").then(async ({ getPgPool }) => { const { syncPlatformDnsRecords } = await import("./server/dns/platformDnsRecords.js"); await syncPlatformDnsRecords(getPgPool()); process.exit(0); }).catch((err) => { console.error(err); process.exit(1); });'
+  fi
+
   docker compose --env-file .env --env-file docker/.env.production -f docker/docker-compose.production.yml ps
   exit 0
 fi

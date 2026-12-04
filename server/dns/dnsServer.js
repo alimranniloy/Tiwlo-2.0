@@ -25,6 +25,10 @@ const { Packet } = dns2;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function normalizeDnsHost(domain) {
+  return String(domain || '').trim().toLowerCase().replace(/\.$/, '');
+}
+
 // ==========================================
 // CONFIGURATION & CONSTANTS
 // ==========================================
@@ -92,6 +96,137 @@ function addAaaaRecord(response, name, address, ttl = DNS_CONFIG.DEFAULT_TTL) {
   });
 }
 
+function resolveDefaultPlatformAddress(host, queryType) {
+  if (queryType === Packet.TYPE.A) {
+    const ip = host === DNS_CONFIG.NS1 || host === DNS_CONFIG.NS2
+      ? DNS_CONFIG.PUBLIC_DNS_IP
+      : host === DNS_CONFIG.MAIL_HOST
+        ? DNS_CONFIG.PUBLIC_MAIL_IP
+        : DNS_CONFIG.PUBLIC_EDGE_IP;
+    return isIPv4(ip) ? ip : '';
+  }
+  if (queryType === Packet.TYPE.AAAA) {
+    const ip = host === DNS_CONFIG.NS1 || host === DNS_CONFIG.NS2
+      ? DNS_CONFIG.PUBLIC_DNS_IPV6
+      : host === DNS_CONFIG.MAIL_HOST
+        ? DNS_CONFIG.PUBLIC_MAIL_IPV6
+        : DNS_CONFIG.PUBLIC_EDGE_IPV6;
+    return isIPv6(ip) ? ip : '';
+  }
+  return '';
+}
+
+function addResolvedAddressRecord(response, name, address, queryType, ttl) {
+  if (queryType === Packet.TYPE.A) addARecord(response, name, address, ttl);
+  else if (queryType === Packet.TYPE.AAAA) addAaaaRecord(response, name, address, ttl);
+}
+
+async function resolvePlatformTargetRecords(targetHost, queryType, response, visited, pg = { isPgActive, queryPg }) {
+  let current = normalizeDnsHost(targetHost);
+  while (current && !visited.has(current) && visited.size < 6) {
+    visited.add(current);
+    const isPrimaryZone = current === DNS_CONFIG.PRIMARY_DOMAIN || current.endsWith(`.${DNS_CONFIG.PRIMARY_DOMAIN}`);
+    if (!isPrimaryZone) break;
+
+    if (pg.isPgActive()) {
+      const relName = current === DNS_CONFIG.PRIMARY_DOMAIN
+        ? '@'
+        : current.slice(0, -(DNS_CONFIG.PRIMARY_DOMAIN.length + 1));
+      const exact = (await pg.queryPg(
+        `SELECT type, content, ttl, enabled FROM system_platform_dns_records
+         WHERE zone=$1 AND name=$2 ORDER BY type, priority NULLS FIRST`,
+        [DNS_CONFIG.PRIMARY_DOMAIN, relName]
+      ).catch(() => ({ rows: [] }))).rows;
+      const rows = exact.length || relName === '@'
+        ? exact
+        : (await pg.queryPg(
+          `SELECT type, content, ttl, enabled FROM system_platform_dns_records
+           WHERE zone=$1 AND name='*' ORDER BY type, priority NULLS FIRST`,
+          [DNS_CONFIG.PRIMARY_DOMAIN]
+        ).catch(() => ({ rows: [] }))).rows;
+      if (rows.length) {
+        let nextCname = null;
+        for (const row of rows) {
+          if (!row.enabled) continue;
+          if (row.type === 'A' && queryType === Packet.TYPE.A) addARecord(response, current, row.content, row.ttl);
+          else if (row.type === 'AAAA' && queryType === Packet.TYPE.AAAA) addAaaaRecord(response, current, row.content, row.ttl);
+          else if (row.type === 'CNAME' && !nextCname) {
+            const cnameTarget = normalizeDnsHost(row.content);
+            if (cnameTarget) {
+              response.answers.push({ name: current, type: Packet.TYPE.CNAME, class: Packet.CLASS.IN, ttl: row.ttl, domain: cnameTarget });
+              nextCname = cnameTarget;
+            }
+          }
+        }
+        if (nextCname) {
+          current = nextCname;
+          continue;
+        }
+        return;
+      }
+    }
+
+    const fallbackAddress = resolveDefaultPlatformAddress(current, queryType);
+    if (fallbackAddress) {
+      addResolvedAddressRecord(response, current, fallbackAddress, queryType, DNS_CONFIG.DEFAULT_TTL);
+    }
+    return;
+  }
+}
+
+async function appendZoneCnameAnswer({ response, ownerName, targetDomain, ttl, queryType, zoneDomain = null, zoneRows = null, visited = new Set(), pg = { isPgActive, queryPg } }) {
+  if (![Packet.TYPE.CNAME, Packet.TYPE.A, Packet.TYPE.AAAA].includes(queryType)) return;
+  const target = normalizeDnsHost(targetDomain);
+  if (!target) return;
+
+  response.answers.push({
+    name: ownerName,
+    type: Packet.TYPE.CNAME,
+    class: Packet.CLASS.IN,
+    ttl,
+    domain: target
+  });
+  if (queryType === Packet.TYPE.CNAME) return;
+
+  if (target === DNS_CONFIG.PRIMARY_DOMAIN || target.endsWith(`.${DNS_CONFIG.PRIMARY_DOMAIN}`)) {
+    await resolvePlatformTargetRecords(target, queryType, response, visited, pg);
+    return;
+  }
+
+  if (!zoneDomain || !Array.isArray(zoneRows)) return;
+  let current = target;
+  while (current && !visited.has(current) && visited.size < 6) {
+    visited.add(current);
+    if (current !== zoneDomain && !current.endsWith(`.${zoneDomain}`)) return;
+    let nextCname = null;
+    for (const row of zoneRows) {
+      const host = row.name === '@'
+        ? zoneDomain
+        : row.name === '*'
+          ? `*.${zoneDomain}`
+          : row.name.endsWith(`.${zoneDomain}`)
+            ? row.name
+            : `${row.name}.${zoneDomain}`;
+      if (host !== current) continue;
+      if (row.type === 'A' && queryType === Packet.TYPE.A) addARecord(response, current, row.value, row.ttl);
+      else if (row.type === 'AAAA' && queryType === Packet.TYPE.AAAA) addAaaaRecord(response, current, row.value, row.ttl);
+      else if (row.type === 'CNAME' && !nextCname) {
+        const cnameTarget = normalizeDnsHost(row.value);
+        if (cnameTarget) {
+          response.answers.push({ name: current, type: Packet.TYPE.CNAME, class: Packet.CLASS.IN, ttl: row.ttl, domain: cnameTarget });
+          nextCname = cnameTarget;
+        }
+      }
+    }
+    if (!nextCname) return;
+    if (nextCname === DNS_CONFIG.PRIMARY_DOMAIN || nextCname.endsWith(`.${DNS_CONFIG.PRIMARY_DOMAIN}`)) {
+      await resolvePlatformTargetRecords(nextCname, queryType, response, visited, pg);
+      return;
+    }
+    current = nextCname;
+  }
+}
+
 // ==========================================
 // IN-MEMORY RATE LIMITING (RRL Protection)
 // ==========================================
@@ -142,13 +277,13 @@ dnsRateLimitGcTimer.unref?.();
 // DYNAMIC DOMAIN RESOLVER LOGIC
 // ==========================================
 const authorityCache = new Map();
-async function findAuthoritativeZone(queryDomain) {
+async function findAuthoritativeZone(queryDomain, pg = { isPgActive, queryPg }) {
   const host = String(queryDomain || '').toLowerCase().replace(/\.$/, '');
   const platformDomain = DNS_CONFIG.MANAGED_DOMAINS
     .filter(domain => host === domain || host.endsWith(`.${domain}`))
     .sort((left, right) => right.length - left.length)[0];
   if (platformDomain) return { domain: platformDomain, platform: true };
-  if (!isPgActive()) return null;
+  if (!pg.isPgActive()) return null;
 
   const cached = authorityCache.get(host);
   if (cached && cached.expiresAt > Date.now()) return cached.zone;
@@ -156,7 +291,7 @@ async function findAuthoritativeZone(queryDomain) {
   const labels = host.split('.');
   const candidates = labels.map((_label, index) => labels.slice(index).join('.'))
     .filter(domain => domain.includes('.'));
-  const { rows } = await queryPg(
+  const { rows } = await pg.queryPg(
     `SELECT domain, verification_token, status
      FROM system_custom_domains
      WHERE domain = ANY($1::text[])
@@ -176,7 +311,7 @@ async function findAuthoritativeZone(queryDomain) {
   } : null;
 
   if (!zone) {
-    const { rows: vpsRows } = await queryPg(
+    const { rows: vpsRows } = await pg.queryPg(
       `SELECT id, hostname, root_domain, verification_token, status
        FROM cloud_droplet_domains
        WHERE hostname = ANY($1::text[])
@@ -205,11 +340,17 @@ async function findAuthoritativeZone(queryDomain) {
 // ==========================================
 // CORE DNS PACKET HANDLER
 // ==========================================
-async function handleDnsRequest(request, send, rinfo) {
+export async function handleDnsRequest(request, send, rinfo, deps = {}) {
+  const pg = {
+    isPgActive: deps.isPgActive || isPgActive,
+    queryPg: deps.queryPg || queryPg
+  };
+  const readAcmeState = deps.readState || readState;
+  const emailDataDir = deps.emailDataDir || path.join(__dirname, '../data/email');
   const clientIp = rinfo?.address || 'unknown';
 
   // 1. Anti-DDoS / RRL Check
-  if (isRateLimited(clientIp)) {
+  if (!deps.bypassRateLimit && isRateLimited(clientIp)) {
     return; // Silently drop to avoid amplification
   }
 
@@ -231,7 +372,7 @@ async function handleDnsRequest(request, send, rinfo) {
     const queryType = question.type;
 
     // 2. Authoritative check
-    const authorityZone = await findAuthoritativeZone(queryDomain);
+    const authorityZone = await findAuthoritativeZone(queryDomain, pg);
     if (!authorityZone) {
       // Reject unauthorized recursive queries
       response.header.rcode = Packet.RCODE.REFUSED;
@@ -241,10 +382,10 @@ async function handleDnsRequest(request, send, rinfo) {
     response.header.rcode = Packet.RCODE.NOERROR;
 
     let claimedSubdomain = null;
-    if (isPgActive() && queryDomain.endsWith(`.${PLATFORM_CONFIG.freeSubdomainDomain}`)) {
+    if (pg.isPgActive() && queryDomain.endsWith(`.${PLATFORM_CONFIG.freeSubdomainDomain}`)) {
       const labels = queryDomain.split('.');
       const candidates = labels.map((_label, index) => labels.slice(index).join('.'));
-      const { rows: domainRows } = await queryPg(
+      const { rows: domainRows } = await pg.queryPg(
         `SELECT id, domain
          FROM system_free_subdomains
          WHERE domain = ANY($1::text[]) AND status = 'active'
@@ -254,7 +395,7 @@ async function handleDnsRequest(request, send, rinfo) {
       );
       claimedSubdomain = domainRows[0] || null;
       const rows = claimedSubdomain
-        ? (await queryPg(
+        ? (await pg.queryPg(
           `SELECT type, name, value, ttl
            FROM system_free_subdomain_records r
            WHERE r.subdomain_id = $1`,
@@ -273,8 +414,18 @@ async function handleDnsRequest(request, send, rinfo) {
           addARecord(response, name, record.value, record.ttl);
         } else if (record.type === 'AAAA' && queryType === Packet.TYPE.AAAA) {
           addAaaaRecord(response, name, record.value, record.ttl);
-        } else if (record.type === 'CNAME' && queryType === Packet.TYPE.CNAME) {
-          response.answers.push({ name, type: Packet.TYPE.CNAME, class: Packet.CLASS.IN, ttl: record.ttl, domain: record.value });
+        } else if (record.type === 'CNAME' && (queryType === Packet.TYPE.CNAME || queryType === Packet.TYPE.A || queryType === Packet.TYPE.AAAA)) {
+          await appendZoneCnameAnswer({
+            response,
+            ownerName: name,
+            targetDomain: record.value,
+            ttl: record.ttl,
+            queryType,
+            zoneDomain: claimedSubdomain.domain,
+            zoneRows: rows,
+            visited: new Set([queryDomain]),
+            pg
+          });
         } else if (record.type === 'TXT' && queryType === Packet.TYPE.TXT) {
           response.answers.push({ name, type: Packet.TYPE.TXT, class: Packet.CLASS.IN, ttl: record.ttl, data: record.value });
         } else if (record.type === 'NS' && queryType === Packet.TYPE.NS) {
@@ -285,8 +436,8 @@ async function handleDnsRequest(request, send, rinfo) {
     }
 
     // Custom VPS / droplet domain zone records (overrides default shared edge answers when user configures explicit records)
-    if (isPgActive() && !authorityZone.platform && authorityZone.dropletDomainId) {
-      const zoneRows = (await queryPg(
+    if (pg.isPgActive() && !authorityZone.platform && authorityZone.dropletDomainId) {
+      const zoneRows = (await pg.queryPg(
         `SELECT type, name, value, ttl FROM cloud_droplet_domain_records WHERE domain_id = $1`,
         [authorityZone.dropletDomainId]
       ).catch(() => ({ rows: [] }))).rows;
@@ -306,7 +457,17 @@ async function handleDnsRequest(request, send, rinfo) {
         } else if (record.type === 'AAAA' && queryType === Packet.TYPE.AAAA) {
           addAaaaRecord(response, name, record.value, record.ttl);
         } else if (record.type === 'CNAME' && (queryType === Packet.TYPE.CNAME || queryType === Packet.TYPE.A || queryType === Packet.TYPE.AAAA)) {
-          response.answers.push({ name, type: Packet.TYPE.CNAME, class: Packet.CLASS.IN, ttl: record.ttl, domain: record.value });
+          await appendZoneCnameAnswer({
+            response,
+            ownerName: name,
+            targetDomain: record.value,
+            ttl: record.ttl,
+            queryType,
+            zoneDomain: authorityZone.domain,
+            zoneRows,
+            visited: new Set([queryDomain]),
+            pg
+          });
         } else if (record.type === 'MX' && queryType === Packet.TYPE.MX) {
           response.answers.push({ name, type: Packet.TYPE.MX, class: Packet.CLASS.IN, ttl: record.ttl, exchange: record.value, priority: 10 });
         } else if (record.type === 'TXT' && queryType === Packet.TYPE.TXT) {
@@ -326,8 +487,10 @@ async function handleDnsRequest(request, send, rinfo) {
       const relativeName = queryDomain === DNS_CONFIG.PRIMARY_DOMAIN
         ? '@'
         : queryDomain.slice(0, -(DNS_CONFIG.PRIMARY_DOMAIN.length + 1));
+      const dkimName = `${PLATFORM_CONFIG.dkimSelector}._domainkey.${DNS_CONFIG.PRIMARY_DOMAIN}`;
       const isDynamicTxt = queryType === Packet.TYPE.TXT &&
         (queryDomain.startsWith('_acme-challenge') || queryDomain === `_tiwlo-verification.${DNS_CONFIG.PRIMARY_DOMAIN}`);
+      const isWildcardProtectedTxt = queryType === Packet.TYPE.TXT && (isDynamicTxt || queryDomain === dkimName);
       const isPlatformDbManagedQuery = [
         Packet.TYPE.A,
         Packet.TYPE.AAAA,
@@ -336,15 +499,15 @@ async function handleDnsRequest(request, send, rinfo) {
         Packet.TYPE.NS,
         Packet.TYPE.TXT
       ].includes(queryType);
-      if (isPgActive() && isPlatformDbManagedQuery && !isDynamicTxt) {
-        const { rows: exactRecords } = await queryPg(
+      if (pg.isPgActive() && isPlatformDbManagedQuery && !isDynamicTxt) {
+        const { rows: exactRecords } = await pg.queryPg(
           `SELECT type, content, ttl, priority, enabled FROM system_platform_dns_records
            WHERE zone=$1 AND name=$2 ORDER BY type, priority NULLS FIRST`,
           [DNS_CONFIG.PRIMARY_DOMAIN, relativeName]
         );
         let records = exactRecords;
-        if (!records.length && relativeName !== '@') {
-          records = (await queryPg(
+        if (!records.length && relativeName !== '@' && !isWildcardProtectedTxt) {
+          records = (await pg.queryPg(
             `SELECT type, content, ttl, priority, enabled FROM system_platform_dns_records
              WHERE zone=$1 AND name='*' ORDER BY type, priority NULLS FIRST`,
             [DNS_CONFIG.PRIMARY_DOMAIN]
@@ -356,7 +519,17 @@ async function handleDnsRequest(request, send, rinfo) {
             const name = question.name;
             if (record.type === 'A' && queryType === Packet.TYPE.A) addARecord(response, name, record.content, record.ttl);
             else if (record.type === 'AAAA' && queryType === Packet.TYPE.AAAA) addAaaaRecord(response, name, record.content, record.ttl);
-            else if (record.type === 'CNAME' && queryType === Packet.TYPE.CNAME) response.answers.push({ name, type: Packet.TYPE.CNAME, class: Packet.CLASS.IN, ttl: record.ttl, domain: record.content });
+            else if (record.type === 'CNAME' && (queryType === Packet.TYPE.CNAME || queryType === Packet.TYPE.A || queryType === Packet.TYPE.AAAA)) {
+              await appendZoneCnameAnswer({
+                response,
+                ownerName: name,
+                targetDomain: record.content,
+                ttl: record.ttl,
+                queryType,
+                visited: new Set([queryDomain]),
+                pg
+              });
+            }
             else if (record.type === 'MX' && queryType === Packet.TYPE.MX) {
               response.answers.push({ name, type: Packet.TYPE.MX, class: Packet.CLASS.IN, ttl: record.ttl, exchange: record.content, priority: record.priority });
               addARecord(response, record.content, DNS_CONFIG.PUBLIC_MAIL_IP);
@@ -482,7 +655,7 @@ async function handleDnsRequest(request, send, rinfo) {
       case Packet.TYPE.TXT: {
         const dkimName = `${PLATFORM_CONFIG.dkimSelector}._domainkey.${DNS_CONFIG.PRIMARY_DOMAIN}`;
         if (queryDomain === dkimName) {
-          const keyRecordPath = path.join(__dirname, '../data/email', `${PLATFORM_CONFIG.dkimSelector}.txt`);
+          const keyRecordPath = path.join(emailDataDir, `${PLATFORM_CONFIG.dkimSelector}.txt`);
           if (fs.existsSync(keyRecordPath)) {
             const text = fs.readFileSync(keyRecordPath, 'utf8');
             const value = [...text.matchAll(/"([^"]*)"/g)].map((match) => match[1]).join('');
@@ -516,7 +689,7 @@ async function handleDnsRequest(request, send, rinfo) {
             (authorityZone.platform || authorityZone.active) &&
             (authorityZone.platform || queryDomain.endsWith(`.${authorityZone.domain}`))) {
           try {
-            const tokens = await readState('dns', 'acme', {});
+            const tokens = await readAcmeState('dns', 'acme', {});
             const list = tokens[queryDomain];
             if (list) {
               const tokenArray = Array.isArray(list) ? list : [list];
@@ -663,5 +836,16 @@ export async function startDnsServer() {
   return server;
 }
 
-// Start DNS Server
-startDnsServer();
+// Start DNS Server only when executed directly (allows clean unit testing of handleDnsRequest)
+function isDnsEntrypoint() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+  } catch {
+    return path.resolve(process.argv[1]) === __filename;
+  }
+}
+
+if (isDnsEntrypoint()) {
+  startDnsServer();
+}
