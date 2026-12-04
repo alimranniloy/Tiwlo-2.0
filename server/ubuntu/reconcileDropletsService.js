@@ -85,10 +85,13 @@ export async function reconcileExistingDropletsWithHost({
        SET ip_address = COALESCE(NULLIF($2, ''), ip_address),
            ipv6_address = CASE WHEN $4 THEN NULL ELSE COALESCE(NULLIF($3, ''), ipv6_address) END,
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = 'primary-ubuntu-node'
+       WHERE id = $1
        RETURNING id`,
       ['primary-ubuntu-node', resolvedPublicIpv4 || '', resolvedPublicIpv6 || '', ipv6ExplicitlyDisabled]
-    ).catch(() => ({ rows: [] }));
+    ).catch((err) => {
+      console.warn('[ReconcileDroplets] Primary node update failed:', err?.message || err);
+      return { rows: [] };
+    });
     primaryNodeUpdated = (updRes.rows?.length || 0) > 0;
   }
 

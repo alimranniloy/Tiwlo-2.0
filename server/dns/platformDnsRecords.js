@@ -123,7 +123,14 @@ export async function ensurePlatformDnsSchema(database) {
       ON system_platform_dns_records(zone, name, type, enabled);
   `);
 
-  for (const record of getDefaultPlatformDnsRecords()) {
+  const defaults = getDefaultPlatformDnsRecords();
+  const activeAddressKeys = new Set(
+    defaults
+      .filter((r) => r.type === 'A' || r.type === 'AAAA')
+      .map((r) => `${r.zone}:${r.systemKey}`)
+  );
+
+  for (const record of defaults) {
     await database.query(
       `INSERT INTO system_platform_dns_records
          (id, zone, name, type, content, ttl, priority, system_key, is_system, enabled)
@@ -141,6 +148,17 @@ export async function ensurePlatformDnsSchema(database) {
       [record.id, record.zone, record.name, record.type, record.content, record.ttl, record.priority, record.systemKey]
     );
   }
+
+  // Prune stale system A/AAAA rows when the server switches between IPv6-only, IPv4-only, or dual-stack.
+  await database.query(
+    `DELETE FROM system_platform_dns_records
+     WHERE zone = $1
+       AND is_system = TRUE
+       AND type IN ('A', 'AAAA')
+       AND system_key IS NOT NULL
+       AND NOT ((zone || ':' || system_key) = ANY($2::text[]))`,
+    [PLATFORM_CONFIG.primaryDomain, [...activeAddressKeys]]
+  ).catch(() => {});
 }
 
 /**
@@ -149,7 +167,13 @@ export async function ensurePlatformDnsSchema(database) {
  */
 export async function restoreMissingCriticalPlatformDnsRecords(database) {
   let restoredCount = 0;
-  for (const record of getDefaultPlatformDnsRecords()) {
+  const defaults = getDefaultPlatformDnsRecords();
+  const activeAddressKeys = new Set(
+    defaults
+      .filter((r) => r.type === 'A' || r.type === 'AAAA')
+      .map((r) => `${r.zone}:${r.systemKey}`)
+  );
+  for (const record of defaults) {
     const { rowCount } = await database.query(
       `INSERT INTO system_platform_dns_records
          (id, zone, name, type, content, ttl, priority, system_key, is_system, enabled)
@@ -173,5 +197,15 @@ export async function restoreMissingCriticalPlatformDnsRecords(database) {
     );
     if (rowCount > 0) restoredCount += rowCount;
   }
+  const delRes = await database.query(
+    `DELETE FROM system_platform_dns_records
+     WHERE zone = $1
+       AND is_system = TRUE
+       AND type IN ('A', 'AAAA')
+       AND system_key IS NOT NULL
+       AND NOT ((zone || ':' || system_key) = ANY($2::text[]))`,
+    [PLATFORM_CONFIG.primaryDomain, [...activeAddressKeys]]
+  ).catch(() => ({ rowCount: 0 }));
+  if (delRes?.rowCount > 0) restoredCount += delRes.rowCount;
   return { restoredCount };
 }
