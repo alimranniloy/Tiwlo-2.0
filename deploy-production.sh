@@ -211,7 +211,7 @@ EOF
       email_name="$(basename "$email_file")"
       docker compose --env-file .env --env-file docker/.env.production -f docker/docker-compose.production.yml exec -T app sh -c "cat > \"/app/server/data/email/${email_name}\" && chmod 640 \"/app/server/data/email/${email_name}\"" < "$email_file"
     done
-    docker compose --env-file .env --env-file docker/.env.production -f docker/docker-compose.production.yml exec -T app node -e 'import("./server/db/postgres.js").then(async ({ getPgPool }) => { const { syncPlatformDnsRecords } = await import("./server/dns/platformDnsRecords.js"); await syncPlatformDnsRecords(getPgPool()); process.exit(0); }).catch((err) => { console.error(err); process.exit(1); });'
+    docker compose --env-file .env --env-file docker/.env.production -f docker/docker-compose.production.yml exec -T app node -e 'import("./server/db/postgres.js").then(async ({ getPgPool }) => { const { ensurePlatformDnsSchema } = await import("./server/dns/platformDnsRecords.js"); await ensurePlatformDnsSchema(getPgPool()); process.exit(0); }).catch((err) => { console.error(err); process.exit(1); });'
   fi
 
   docker compose --env-file .env --env-file docker/.env.production -f docker/docker-compose.production.yml ps
