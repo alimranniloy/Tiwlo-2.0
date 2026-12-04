@@ -189,8 +189,14 @@ function provisionDkim() {
   run('chown', ['-R', 'opendkim:opendkim', keyDirectory]);
   fs.chmodSync(privateKey, 0o640);
 
+  const dockerSubnet = process.env.TIWLO_DOCKER_SUBNET || '172.30.240.0/24';
   const trustedHosts = '/etc/opendkim/tiwlo-trusted-hosts';
-  writeFileSecurely(trustedHosts, `127.0.0.1\n::1\nlocalhost\n${mailHost}\n${domain}\n`, 0o640, 'opendkim:opendkim');
+  writeFileSecurely(
+    trustedHosts,
+    `127.0.0.1\n::1\nlocalhost\n${dockerSubnet}\n172.17.0.0/16\n${mailHost}\n${domain}\n`,
+    0o640,
+    'opendkim:opendkim'
+  );
   const config = [
     'Syslog yes',
     'UMask 007',
@@ -280,6 +286,7 @@ function configurePostfix(mailboxProbe) {
     ['smtpd_tls_security_level', 'may'],
     ['smtp_tls_security_level', 'may'],
     ['smtp_address_preference', PLATFORM_CONFIG.serverIpv4 ? 'ipv4' : PLATFORM_CONFIG.serverIpv6 ? 'ipv6' : 'any'],
+    ['inet_protocols', PLATFORM_CONFIG.serverIpv4 && !PLATFORM_CONFIG.serverIpv6 ? 'ipv4' : !PLATFORM_CONFIG.serverIpv4 && PLATFORM_CONFIG.serverIpv6 ? 'ipv6' : 'all'],
     ['relayhost', ''],
     ['smtpd_milters', ensureMilter('smtpd_milters')],
     ['non_smtpd_milters', ensureMilter('non_smtpd_milters')],

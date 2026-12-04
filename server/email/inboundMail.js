@@ -314,7 +314,11 @@ export async function storeInboundMail(rawMessage, envelopeRecipient, options = 
       `SELECT user_id FROM system_user_mailboxes WHERE LOWER(address) = $1 FOR SHARE`,
       [recipient]
     );
-    if (!mailboxRows.length) throw new Error('Incoming recipient mailbox no longer exists.');
+    if (!mailboxRows.length) {
+      const missingMailboxError = new Error('Incoming recipient mailbox no longer exists.');
+      missingMailboxError.statusCode = 422;
+      throw missingMailboxError;
+    }
     const userId = mailboxRows[0].user_id;
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`tiwlo-mailbox:${userId}`]);
     const { rows: duplicateRows } = await client.query(

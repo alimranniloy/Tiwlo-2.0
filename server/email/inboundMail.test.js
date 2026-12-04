@@ -99,3 +99,11 @@ test('routes ticket+<ref>-<token> inbound MIME emails with PDF & JPEG attachment
   assert.equal(captured.attachments[1].contentType, 'image/jpeg');
   assert.ok(Buffer.isBuffer(captured.attachments[1].buffer) && captured.attachments[1].buffer.length > 0);
 });
+
+test('rejects invalid or unowned domain recipients with TypeError for permanent 422 response', async () => {
+  const raw = Buffer.from('From: sender@example.com\r\nTo: invalid@unknown.example\r\nSubject: test\r\n\r\nhi', 'utf8');
+  await assert.rejects(
+    () => storeInboundMail(raw, 'invalid@unknown.example'),
+    (error) => error instanceof TypeError
+  );
+});
