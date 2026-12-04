@@ -395,3 +395,29 @@ test('createSshBridgeSession establishes interactive PTY bridge via sshConnectFn
   assert.equal(session.targetHost, '2001:db8:10:20::42');
   assert.equal(mockClient.ended, true);
 });
+
+test('buildDropletNetworkProfile prefers isolated gateway user direct IPv4 SSH when public IPv4 is primary', () => {
+  const profile = buildDropletNetworkProfile({
+    droplet: {
+      id: 'drp_8fef77db55a442fd',
+      name: 'ecombyte',
+      accessUsername: 'root',
+      sshGatewayUser: 'twvps_ecombyte',
+      sshPort: 22
+    },
+    node: {
+      id: 'primary-ubuntu-node',
+      ipAddress: '45.127.246.130',
+      networkAddresses: { ipv4: ['45.127.246.130'], ipv6: [] }
+    }
+  });
+
+  assert.equal(profile.publicIpv4, '45.127.246.130');
+  assert.equal(profile.publicIpv4Available, true);
+  assert.equal(profile.publicIpv6Available, false);
+  assert.equal(profile.connectivityMode, 'ipv4-only');
+  assert.equal(profile.sshGatewayHost, '45.127.246.130');
+  assert.equal(profile.sshGatewayCommand, 'ssh twvps_ecombyte@45.127.246.130');
+  assert.equal(profile.ipv4SshCommand, 'ssh twvps_ecombyte@45.127.246.130');
+  assert.equal(profile.primarySshCommand, 'ssh twvps_ecombyte@45.127.246.130');
+});

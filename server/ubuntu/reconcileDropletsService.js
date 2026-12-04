@@ -73,17 +73,21 @@ export async function reconcileExistingDropletsWithHost({
   const hostV6 = (hostHealth?.networkAddresses?.ipv6 || []).find((ip) => isValidGlobalV6(ip)) || null;
   const resolvedPublicIpv4 = isValidPublicV4(process.env.VITE_SERVER_IPV4) ? String(process.env.VITE_SERVER_IPV4).trim() : hostV4;
   const resolvedPublicIpv6 = isValidGlobalV6(process.env.VITE_SERVER_IPV6) ? String(process.env.VITE_SERVER_IPV6).trim() : hostV6;
+  const ipv6ExplicitlyDisabled =
+    process.env.VITE_SERVER_IPV6 !== undefined &&
+    String(process.env.VITE_SERVER_IPV6).trim() === '' &&
+    !hostV6;
 
   let primaryNodeUpdated = false;
-  if (resolvedPublicIpv4 || resolvedPublicIpv6) {
+  if (resolvedPublicIpv4 || resolvedPublicIpv6 || ipv6ExplicitlyDisabled) {
     const updRes = await runQuery(
       `UPDATE system_server_nodes
        SET ip_address = COALESCE(NULLIF($2, ''), ip_address),
-           ipv6_address = COALESCE(NULLIF($3, ''), ipv6_address),
+           ipv6_address = CASE WHEN $4 THEN NULL ELSE COALESCE(NULLIF($3, ''), ipv6_address) END,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = 'primary-ubuntu-node'
        RETURNING id`,
-      ['primary-ubuntu-node', resolvedPublicIpv4 || '', resolvedPublicIpv6 || '']
+      ['primary-ubuntu-node', resolvedPublicIpv4 || '', resolvedPublicIpv6 || '', ipv6ExplicitlyDisabled]
     ).catch(() => ({ rows: [] }));
     primaryNodeUpdated = (updRes.rows?.length || 0) > 0;
   }
@@ -162,17 +166,24 @@ export async function reconcileExistingDropletsWithHost({
     }
 
     const nextIp = resolvedPublicIpv4 || (isValidPublicV4(row.ip) ? row.ip : 'Unavailable');
-    if (needsDbUpdate || hadLegacyHighPort || row.internal_ip !== internalIp || row.ip !== nextIp) {
+    const clearRowIpv6 = ipv6ExplicitlyDisabled && Boolean(row.ipv6);
+    if (needsDbUpdate || hadLegacyHighPort || row.internal_ip !== internalIp || row.ip !== nextIp || clearRowIpv6) {
       await runQuery(
         `UPDATE cloud_droplets
          SET ssh_gateway_user = $2,
              ssh_port = 22,
              internal_ip = $3,
              ip = $4,
-             tenant_id = COALESCE(tenant_id, $5)
+             tenant_id = COALESCE(tenant_id, $5),
+             ipv6 = CASE WHEN $6 THEN NULL ELSE ipv6 END,
+             ipv6_prefix = CASE WHEN $6 THEN NULL ELSE ipv6_prefix END,
+             ipv6_host_suffix = CASE WHEN $6 THEN NULL ELSE ipv6_host_suffix END
          WHERE id = $1`,
-        [dropletId, sshGatewayUser, internalIp, nextIp, tenantId]
+        [dropletId, sshGatewayUser, internalIp, nextIp, tenantId, clearRowIpv6]
       );
+      if (clearRowIpv6) {
+        row.ipv6 = null;
+      }
       dbBackfilledCount += 1;
     }
 

@@ -265,7 +265,7 @@ function configurePostfix(mailboxProbe) {
     ['smtpd_reject_unlisted_recipient', 'yes'],
     ['smtpd_tls_security_level', 'may'],
     ['smtp_tls_security_level', 'may'],
-    ['smtp_address_preference', PLATFORM_CONFIG.serverIpv6 ? 'ipv6' : 'any'],
+    ['smtp_address_preference', PLATFORM_CONFIG.serverIpv4 ? 'ipv4' : PLATFORM_CONFIG.serverIpv6 ? 'ipv6' : 'any'],
     ['relayhost', ''],
     ['smtpd_milters', ensureMilter('smtpd_milters')],
     ['non_smtpd_milters', ensureMilter('non_smtpd_milters')],

@@ -43,6 +43,7 @@ import {
   TabsTrigger,
 } from '../../../components/ui/shadcnPrimitives';
 import DropletTerminalPanel from '../components/DropletTerminalPanel';
+import { SERVER_IPV4, SERVER_IPV6 } from '../../../config/platformConfig.js';
 
 const VALID_SECTIONS = ['overview', 'console', 'network', 'dns', 'billing'];
 
@@ -1874,6 +1875,7 @@ export default function DropletDetailView({
                       <Button
                         size="sm"
                         variant="outline"
+                        className="shrink-0 whitespace-nowrap"
                         onClick={() => handleCopy('net-ipv6', networkInfo.ipv6, 'IPv6 address')}
                       >
                         {copiedKey === 'net-ipv6' ? <Check className="size-3.5 text-[#1ED760]" /> : <Copy className="size-3.5" />}
@@ -2152,8 +2154,12 @@ export default function DropletDetailView({
                 <p className="font-semibold">Custom Domains, Tiwlo Nameservers &amp; Cloudflare Origin Routing</p>
                 <p className="text-[11px]">
                   Point your domain&apos;s nameservers to <code className="font-mono font-semibold">dns1.tiwlo.com</code> &amp;{' '}
-                  <code className="font-mono font-semibold">dns2.tiwlo.com</code>, or add a Cloudflare <code className="font-mono">AAAA</code> record pointing to{' '}
-                  <code className="font-mono font-semibold">{networkInfo.sshGatewayHost || '2401:f40:126f:f0:b62e:99ff:fe5b:df13'}</code> (Proxy ON for IPv4+IPv6 global CDN).
+                  <code className="font-mono font-semibold">dns2.tiwlo.com</code>, or add a DNS{' '}
+                  <code className="font-mono">{networkInfo.publicIpv4 || SERVER_IPV4 ? 'A' : 'AAAA'}</code> record pointing to{' '}
+                  <code className="font-mono font-semibold">
+                    {networkInfo.publicIpv4 || SERVER_IPV4 || networkInfo.sshGatewayHost || SERVER_IPV6 || 'your server IP'}
+                  </code>{' '}
+                  (Cloudflare Proxy optional for CDN).
                   Tiwlo automatically terminates HTTPS (Port 443) and forwards web &amp; WebSocket traffic to your chosen container port.
                 </p>
               </div>

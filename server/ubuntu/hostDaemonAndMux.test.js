@@ -136,10 +136,27 @@ test('formatGatewaySshCommand and resolvePublicSshGatewayHost format IPv6 and ho
     'ssh twvps_tiwlo-dhk1-427@ssh.tiwlo.com'
   );
 
-  const hostFromBridgeNode = resolvePublicSshGatewayHost({
-    node: { ipAddress: '172.30.240.6', ipv6Address: '2401:f40:126f:f0:b62e:99ff:fe5b:df13' }
-  });
-  assert.equal(hostFromBridgeNode, '2401:f40:126f:f0:b62e:99ff:fe5b:df13');
+  const prevGateway = process.env.TIWLO_SSH_GATEWAY_HOST;
+  const prevEnvV4 = process.env.VITE_SERVER_IPV4;
+  delete process.env.TIWLO_SSH_GATEWAY_HOST;
+  delete process.env.VITE_SERVER_IPV4;
+  try {
+    const hostFromBridgeNode = resolvePublicSshGatewayHost({
+      node: { ipAddress: '172.30.240.6', ipv6Address: '2401:f40:126f:f0:b62e:99ff:fe5b:df13' }
+    });
+    assert.equal(hostFromBridgeNode, '2401:f40:126f:f0:b62e:99ff:fe5b:df13');
+
+    process.env.VITE_SERVER_IPV4 = '45.127.246.130';
+    const hostPreferringIpv4 = resolvePublicSshGatewayHost({
+      node: { ipAddress: '172.30.240.6', ipv6Address: '2401:f40:126f:f0:b62e:99ff:fe5b:df13' }
+    });
+    assert.equal(hostPreferringIpv4, '45.127.246.130');
+  } finally {
+    if (prevGateway === undefined) delete process.env.TIWLO_SSH_GATEWAY_HOST;
+    else process.env.TIWLO_SSH_GATEWAY_HOST = prevGateway;
+    if (prevEnvV4 === undefined) delete process.env.VITE_SERVER_IPV4;
+    else process.env.VITE_SERVER_IPV4 = prevEnvV4;
+  }
 });
 
 test('RFC 6455 WebSocket server/client loopback exchange delivers bidirectional text messages and closes cleanly', async (t) => {

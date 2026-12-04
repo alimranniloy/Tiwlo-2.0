@@ -58,15 +58,25 @@ function isUnixLikeClient() {
 }
 
 function resolveSshCommand(item) {
+  const gatewayHostClean = item?.sshGatewayHost
+    ? String(item.sshGatewayHost).trim().replace(/^\[|\]$/g, '')
+    : null;
+  if (
+    item?.publicIpv4Available &&
+    item?.sshGatewayUser &&
+    gatewayHostClean &&
+    !gatewayHostClean.includes(':')
+  ) {
+    return `ssh ${item.sshGatewayUser}@${gatewayHostClean}`;
+  }
   const relay = item?.sshRelayCommands;
   if (relay) {
     const isUnix = isUnixLikeClient();
     if (isUnix && relay.unixCommand) return relay.unixCommand;
     if (relay.windowsCommand) return relay.windowsCommand;
   }
-  if (item?.sshGatewayUser && item?.sshGatewayHost) {
-    const h = String(item.sshGatewayHost).trim().replace(/^\[|\]$/g, '');
-    return `ssh ${item.sshGatewayUser}@${h}`;
+  if (item?.sshGatewayUser && gatewayHostClean) {
+    return `ssh ${item.sshGatewayUser}@${gatewayHostClean}`;
   }
   if (item?.sshGatewayCommand) return String(item.sshGatewayCommand).replace(/\[([^\]]+)\]/g, '$1');
   if (item?.sshCommand) return String(item.sshCommand).replace(/\[([^\]]+)\]/g, '$1');

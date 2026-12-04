@@ -74,19 +74,19 @@ services:
       - target: 53
         published: "53"
         protocol: tcp
-        host_ip: "${VITE_SERVER_IPV4:-127.0.0.1}"
+        host_ip: "${DNS_BIND_IPV4:-${VITE_SERVER_IPV4:-127.0.0.1}}"
       - target: 53
         published: "53"
         protocol: udp
-        host_ip: "${VITE_SERVER_IPV4:-127.0.0.1}"
+        host_ip: "${DNS_BIND_IPV4:-${VITE_SERVER_IPV4:-127.0.0.1}}"
       - target: 53
         published: "53"
         protocol: tcp
-        host_ip: "${VITE_SERVER_IPV6:-::1}"
+        host_ip: "${DNS_BIND_IPV6:-${VITE_SERVER_IPV6:-::1}}"
       - target: 53
         published: "53"
         protocol: udp
-        host_ip: "${VITE_SERVER_IPV6:-::1}"
+        host_ip: "${DNS_BIND_IPV6:-${VITE_SERVER_IPV6:-::1}}"
     volumes:
       - tiwlo_app_data:/app/server/data
     healthcheck:

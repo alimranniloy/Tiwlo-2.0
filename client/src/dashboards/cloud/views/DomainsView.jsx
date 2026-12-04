@@ -686,7 +686,7 @@ export default function DomainsView({ currentUser, showToast }) {
         if (newlyCreatedDomain?.id === updated.id) setNewlyCreatedDomain((prev) => ({ ...prev, ...updated }));
         showToast?.(`${updated.domain} verified and live with automatic SSL.`, 'success');
       } else {
-        showToast?.('Nameservers or edge AAAA record not detected yet. Wait a minute for propagation and retry.', 'warning');
+        showToast?.('Nameservers or edge A/AAAA record not detected yet. Wait a minute for propagation and retry.', 'warning');
       }
     } catch (error) {
       showToast?.(error.message || 'Verification failed.', 'error');
@@ -1068,7 +1068,7 @@ export default function DomainsView({ currentUser, showToast }) {
           <div>
             <p className="font-semibold">Automatic Edge HTTPS + VPS Port Forwarding (Zero Router Config)</p>
             <p className="mt-0.5 text-[11px] opacity-90">
-              Domains using Tiwlo Nameservers (<code className="font-mono">dns1.tiwlo.com</code> / <code className="font-mono">dns2.tiwlo.com</code>) or Cloudflare <code className="font-mono">AAAA</code> automatically get SSL via Tiwlo Edge and route traffic directly to your chosen VPS HTTP port.
+              Domains using Tiwlo Nameservers (<code className="font-mono">dns1.tiwlo.com</code> / <code className="font-mono">dns2.tiwlo.com</code>) or DNS <code className="font-mono">A / AAAA</code> automatically get SSL via Tiwlo Edge and route traffic directly to your chosen VPS HTTP port.
             </p>
           </div>
         </Alert>
@@ -1229,10 +1229,23 @@ export default function DomainsView({ currentUser, showToast }) {
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200/80 bg-neutral-50/70 px-3.5 py-2.5 text-xs dark:border-neutral-800 dark:bg-neutral-900/50">
                 <div>
                   <span className="font-medium text-neutral-700 dark:text-neutral-200">
-                    Or via Cloudflare (IPv4 + IPv6 CDN):
+                    {platformDns.ipv4 ? 'Or via External DNS / Cloudflare:' : 'Or via Cloudflare (IPv4 + IPv6 CDN):'}
                   </span>{' '}
                   <span className="text-neutral-500 dark:text-neutral-400">
-                    Add AAAA record <code className="font-mono text-neutral-900 dark:text-neutral-100">@ -&gt; {platformDns.ipv6 || platformDns.ipv4}</code> with Cloudflare Proxy ON.
+                    {platformDns.ipv4 ? (
+                      <>
+                        Add <code className="font-mono text-neutral-900 dark:text-neutral-100">A @ -&gt; {platformDns.ipv4}</code>
+                        {platformDns.ipv6 ? (
+                          <>
+                            {' '}and <code className="font-mono text-neutral-900 dark:text-neutral-100">AAAA @ -&gt; {platformDns.ipv6}</code>
+                          </>
+                        ) : null}.
+                      </>
+                    ) : (
+                      <>
+                        Add AAAA record <code className="font-mono text-neutral-900 dark:text-neutral-100">@ -&gt; {platformDns.ipv6}</code> with Cloudflare Proxy ON.
+                      </>
+                    )}
                   </span>
                 </div>
                 {activeTargetDomain?.domainKind === 'custom' && activeTargetDomain.status !== 'active' && (

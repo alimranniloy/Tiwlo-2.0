@@ -165,6 +165,21 @@ EOF
   fi
   clean_client_build_temp
   cd "$ROOT_DIR"
+  local_dns_v4="127.0.0.1"
+  if [[ -n "${VITE_SERVER_IPV4:-}" ]] && ip -4 addr show 2>/dev/null | grep -Fq " ${VITE_SERVER_IPV4}/"; then
+    local_dns_v4="${VITE_SERVER_IPV4}"
+  else
+    detected_lan_v4="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p' | head -n1 || true)"
+    if [[ -n "${detected_lan_v4}" ]]; then
+      local_dns_v4="${detected_lan_v4}"
+    fi
+  fi
+  local_dns_v6="::1"
+  if [[ -n "${VITE_SERVER_IPV6:-}" ]] && ip -6 addr show 2>/dev/null | grep -Fq " ${VITE_SERVER_IPV6}/"; then
+    local_dns_v6="${VITE_SERVER_IPV6}"
+  fi
+  sed -i '/^DNS_BIND_IPV4=/d;/^DNS_BIND_IPV6=/d' "$ROOT_DIR/.env"
+  printf 'DNS_BIND_IPV4=%s\nDNS_BIND_IPV6=%s\n' "$local_dns_v4" "$local_dns_v6" >> "$ROOT_DIR/.env"
   if [[ -f "$ROOT_DIR/server/ubuntu/host-daemon/install-host-daemon.sh" ]]; then
     echo "--- Installing/updating Tiwlo VPS host daemon, SSH mux, and Ubuntu VPS runtime ---"
     bash "$ROOT_DIR/server/ubuntu/host-daemon/install-host-daemon.sh"
