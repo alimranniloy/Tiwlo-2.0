@@ -48,7 +48,7 @@ export const DEFAULT_SAFEGUARD_PACKAGES = Object.freeze([
     name: 'HaGeZi Multi PRO++',
     description: 'Comprehensive HaGeZi Multi PRO++ blocklist covering ads, tracking, telemetry, affiliate links, and nuisance domains.',
     category: 'ads_trackers',
-    sourceUrl: 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/pro.plus.txt',
+    sourceUrl: 'https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/pro.plus.txt',
     sourceFormat: 'domains',
     enabled: true,
     autoUpdate: true
@@ -88,7 +88,7 @@ export const DEFAULT_SAFEGUARD_PACKAGES = Object.freeze([
     name: 'HaGeZi Threat Intelligence Feeds',
     description: 'Malware, phishing, C2 infrastructure, cryptojacking, and malicious hostnames feed.',
     category: 'malware_threats',
-    sourceUrl: 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/tif.txt',
+    sourceUrl: 'https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/tif.txt',
     sourceFormat: 'domains',
     enabled: true,
     autoUpdate: true
@@ -98,7 +98,7 @@ export const DEFAULT_SAFEGUARD_PACKAGES = Object.freeze([
     name: 'HaGeZi DoH, VPN, Proxy & Tor Bypass',
     description: 'Blocks encrypted DNS bypass endpoints (DoH/DoT), commercial VPN APIs, anonymizing proxies, and Tor nodes.',
     category: 'vpn_bypass',
-    sourceUrl: 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/doh-vpn-proxy-bypass.txt',
+    sourceUrl: 'https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/doh-vpn-proxy-bypass-onlydomains.txt',
     sourceFormat: 'domains',
     enabled: true,
     autoUpdate: true
@@ -108,7 +108,7 @@ export const DEFAULT_SAFEGUARD_PACKAGES = Object.freeze([
     name: 'HaGeZi Adult & Porn Protection',
     description: 'Blocks adult, pornography, and explicit NSFW domains at the DNS resolver layer.',
     category: 'adult_nsfw',
-    sourceUrl: 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/nsfw.txt',
+    sourceUrl: 'https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/nsfw-onlydomains.txt',
     sourceFormat: 'domains',
     enabled: true,
     autoUpdate: true
@@ -118,7 +118,7 @@ export const DEFAULT_SAFEGUARD_PACKAGES = Object.freeze([
     name: 'HaGeZi Gambling Blocklist',
     description: 'Blocks online betting, casino, sportsbook, and gambling platforms.',
     category: 'gambling',
-    sourceUrl: 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/gambling.txt',
+    sourceUrl: 'https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/gambling-onlydomains.txt',
     sourceFormat: 'domains',
     enabled: false,
     autoUpdate: true
@@ -360,7 +360,17 @@ export async function ensureSafeGuardSchema(database) {
       `INSERT INTO safeguard_packages (
          id, name, description, category, source_url, source_format, enabled, auto_update
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       ON CONFLICT (id) DO NOTHING`,
+       ON CONFLICT (id) DO UPDATE SET
+         source_url = CASE
+           WHEN safeguard_packages.source_url LIKE 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists%'
+             THEN EXCLUDED.source_url
+           ELSE safeguard_packages.source_url
+         END,
+         last_error = CASE
+           WHEN safeguard_packages.source_url LIKE 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists%'
+             THEN NULL
+           ELSE safeguard_packages.last_error
+         END`,
       [
         pkg.id,
         pkg.name,
