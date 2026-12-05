@@ -14,7 +14,8 @@ export const RESERVED_STORE_SUBDOMAIN_LABELS = Object.freeze([
   PLATFORM_CONFIG.dns2Subdomain,
   PLATFORM_CONFIG.mailSubdomain,
   PLATFORM_CONFIG.mtaSubdomain,
-  PLATFORM_CONFIG.driveSubdomain
+  PLATFORM_CONFIG.driveSubdomain,
+  PLATFORM_CONFIG.safeSubdomain
 ].filter(Boolean).map(value => String(value).toLowerCase()));
 
 function canonicalizeStoredSubdomain(value, domain) {

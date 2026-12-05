@@ -15,10 +15,14 @@ import { readState } from '../db/stateDocuments.js';
 import dns2 from 'dns2';
 import fs from 'fs';
 import path from 'path';
+import tls from 'node:tls';
+import dnsPacket from 'dns-packet';
+import dnsTypes from 'dns-packet/types.js';
 import { isIPv4, isIPv6 } from 'node:net';
 import { fileURLToPath } from 'url';
 import { PLATFORM_CONFIG, getSubdomain } from '../config/platformConfig.js';
 import { isPgActive, queryPg, testPgConnection } from '../db/postgres.js';
+import { safeGuardEngine } from '../safeguard/safeGuardEngine.js';
 
 const { Packet } = dns2;
 
@@ -347,7 +351,11 @@ export async function handleDnsRequest(request, send, rinfo, deps = {}) {
   };
   const readAcmeState = deps.readState || readState;
   const emailDataDir = deps.emailDataDir || path.join(__dirname, '../data/email');
-  const clientIp = rinfo?.address || 'unknown';
+  const rawAddress = rinfo?.proxyAddress
+    || (typeof rinfo?.address === 'string' ? rinfo.address : '')
+    || rinfo?.remoteAddress
+    || '';
+  const clientIp = rawAddress || 'unknown';
 
   // 1. Anti-DDoS / RRL Check
   if (!deps.bypassRateLimit && isRateLimited(clientIp)) {
@@ -374,6 +382,39 @@ export async function handleDnsRequest(request, send, rinfo, deps = {}) {
     // 2. Authoritative check
     const authorityZone = await findAuthoritativeZone(queryDomain, pg);
     if (!authorityZone) {
+      const sgEngine = deps.safeguardEngine || (safeGuardEngine.started ? safeGuardEngine : null);
+      const port53Enabled = sgEngine && sgEngine.settings?.resolverPort53Mode !== 'disabled';
+      if (sgEngine && (deps.isTls || deps.protocol === 'DoT' || port53Enabled)) {
+        try {
+          const requestWire = typeof request?.toBuffer === 'function'
+            ? request.toBuffer()
+            : dnsPacket.encode({
+                type: 'query',
+                id: Number(request?.header?.id || 0) & 0xffff,
+                flags: request?.header?.rd ? dnsPacket.RECURSION_DESIRED : 0,
+                questions: (request?.questions || []).map((q) => ({
+                  name: q.name,
+                  type: typeof q.type === 'number' ? dnsTypes.toString(q.type) : String(q.type || 'A').toUpperCase(),
+                  class: 'IN'
+                }))
+              });
+          const protocol = deps.protocol || (deps.isTls ? 'DoT' : (rinfo?.family ? 'udp' : 'tcp'));
+          const sgResult = await sgEngine.resolveDnsQuery(requestWire, {
+            clientIp: clientIp === 'unknown' ? '127.0.0.1' : clientIp,
+            protocol,
+            bypassRateLimit: Boolean(deps.bypassRateLimit)
+          });
+          if (deps.returnPacketObject) {
+            return send(Packet.parse(sgResult.responseBuffer));
+          }
+          return send(sgResult.responseBuffer);
+        } catch (sgErr) {
+          console.warn('[DNS SafeGuard Forward Error]', sgErr?.message || sgErr);
+          response.header.rcode = Packet.RCODE.SERVFAIL;
+          return send(response);
+        }
+      }
+
       // Reject unauthorized recursive queries
       response.header.rcode = Packet.RCODE.REFUSED;
       return send(response);
@@ -790,15 +831,212 @@ export async function handleDnsRequest(request, send, rinfo, deps = {}) {
   }
 }
 
+function findSafeGuardDotCertPair({
+  certDir = process.env.SAFEGUARD_CADDY_CERT_DIR || '/caddy_data/caddy/certificates',
+  safeHost = `safe.${PLATFORM_CONFIG.primaryDomain}`
+} = {}) {
+  const explicitCert = String(process.env.SAFEGUARD_TLS_CERT_PATH || '').trim();
+  const explicitKey = String(process.env.SAFEGUARD_TLS_KEY_PATH || '').trim();
+  if (explicitCert && explicitKey && fs.existsSync(explicitCert) && fs.existsSync(explicitKey)) {
+    const stat = fs.statSync(explicitCert);
+    return { certPath: explicitCert, keyPath: explicitKey, mtimeMs: stat.mtimeMs };
+  }
+
+  if (!certDir || !fs.existsSync(certDir)) return null;
+  const hostLower = String(safeHost || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!hostLower) return null;
+
+  let best = null;
+  const walk = (dir, depth = 0) => {
+    if (depth > 4) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath, depth + 1);
+      } else if (entry.isFile() && entry.name.toLowerCase() === `${hostLower}.crt`) {
+        const keyCandidate = path.join(dir, `${entry.name.slice(0, -4)}.key`);
+        if (fs.existsSync(keyCandidate)) {
+          try {
+            const stat = fs.statSync(fullPath);
+            if (!best || stat.mtimeMs > best.mtimeMs) {
+              best = { certPath: fullPath, keyPath: keyCandidate, mtimeMs: stat.mtimeMs };
+            }
+          } catch {
+            // ignore inaccessible cert files
+          }
+        }
+      }
+    }
+  };
+  walk(certDir, 0);
+  return best;
+}
+
+export function startSafeGuardDotServer({
+  host = DNS_CONFIG.HOST,
+  port = Number.parseInt(process.env.SAFEGUARD_DOT_PORT || '853', 10),
+  certDir = process.env.SAFEGUARD_CADDY_CERT_DIR || '/caddy_data/caddy/certificates',
+  safeHost = `safe.${PLATFORM_CONFIG.primaryDomain}`,
+  engine = safeGuardEngine
+} = {}) {
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    return null;
+  }
+
+  const MAX_DOT_PACKET = 16384;
+  let dotServer = null;
+  let activeMtimeMs = 0;
+
+  const tryBindOrReload = () => {
+    const pair = findSafeGuardDotCertPair({ certDir, safeHost });
+    if (!pair) return false;
+
+    let cert;
+    let key;
+    try {
+      cert = fs.readFileSync(pair.certPath);
+      key = fs.readFileSync(pair.keyPath);
+    } catch {
+      return false;
+    }
+
+    if (dotServer) {
+      if (pair.mtimeMs > activeMtimeMs) {
+        try {
+          dotServer.setSecureContext({ key, cert });
+          activeMtimeMs = pair.mtimeMs;
+          console.log(`🔄 [SafeGuard DoT] Reloaded TLS certificate for ${safeHost}`);
+        } catch (err) {
+          console.warn('[SafeGuard DoT] Failed to reload TLS certificate:', err.message);
+        }
+      }
+      return true;
+    }
+
+    activeMtimeMs = pair.mtimeMs;
+    dotServer = tls.createServer({ key, cert, minVersion: 'TLSv1.2' }, (socket) => {
+      socket.setTimeout(15000);
+      socket.on('timeout', () => socket.destroy());
+      socket.on('error', () => {});
+
+      let buffer = Buffer.alloc(0);
+      socket.on('data', (chunk) => {
+        buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
+        if (buffer.length > MAX_DOT_PACKET * 4) {
+          socket.destroy();
+          return;
+        }
+        while (buffer.length >= 2) {
+          const frameLen = buffer.readUInt16BE(0);
+          if (frameLen < 12 || frameLen > MAX_DOT_PACKET) {
+            socket.destroy();
+            return;
+          }
+          if (buffer.length < 2 + frameLen) break;
+          const frame = buffer.subarray(2, 2 + frameLen);
+          buffer = buffer.subarray(2 + frameLen);
+
+          const writeFrame = (resp) => {
+            if (socket.destroyed || !socket.writable) return;
+            const outBuf = Buffer.isBuffer(resp)
+              ? resp
+              : (typeof resp?.toBuffer === 'function' ? resp.toBuffer() : null);
+            if (!outBuf || outBuf.length === 0) return;
+            const prefix = Buffer.allocUnsafe(2);
+            prefix.writeUInt16BE(outBuf.length, 0);
+            socket.write(Buffer.concat([prefix, outBuf]));
+          };
+
+          const clientIp = socket.remoteAddress || '127.0.0.1';
+          let parsedPacket = null;
+          try {
+            parsedPacket = Packet.parse(frame);
+          } catch {
+            parsedPacket = null;
+          }
+
+          if (parsedPacket) {
+            handleDnsRequest(
+              parsedPacket,
+              writeFrame,
+              { address: clientIp, port: socket.remotePort, isTls: true },
+              { protocol: 'DoT', safeguardEngine: engine }
+            ).catch(() => {});
+          } else if (engine && typeof engine.resolveDnsPacket === 'function') {
+            engine.resolveDnsPacket(frame, { clientIp, protocol: 'DoT' })
+              .then(writeFrame)
+              .catch(() => {});
+          }
+        }
+      });
+    });
+
+    dotServer.on('error', (err) => {
+      console.error(`❌ [SafeGuard DoT] Port ${port} error:`, err.message);
+    });
+
+    dotServer.listen(port, host, () => {
+      console.log(`🔒 TIWLO SAFEGUARD DoT SERVER RUNNING on tls://${host}:${port} (${safeHost})`);
+    });
+    return true;
+  };
+
+  const bound = tryBindOrReload();
+  if (!bound) {
+    console.log(`⏳ [SafeGuard DoT] Waiting for TLS certificate for ${safeHost} in ${certDir}...`);
+  }
+
+  let checkInterval = null;
+  const scheduleChecks = (ms) => {
+    if (checkInterval) clearInterval(checkInterval);
+    checkInterval = setInterval(() => {
+      const wasBound = Boolean(dotServer);
+      const nowBound = tryBindOrReload();
+      if (!wasBound && nowBound) {
+        scheduleChecks(3600 * 1000);
+      }
+    }, ms);
+    checkInterval.unref?.();
+  };
+  scheduleChecks(bound ? 3600 * 1000 : 30000);
+
+  return {
+    getServer: () => dotServer,
+    stop: () => {
+      if (checkInterval) clearInterval(checkInterval);
+      if (dotServer) dotServer.close();
+    }
+  };
+}
+
 // ==========================================
 // START DNS SERVER
 // ==========================================
 export async function startDnsServer() {
+  let pgConnected = false;
   try {
-    await testPgConnection();
+    pgConnected = await testPgConnection();
   } catch (error) {
     console.warn('[DNS] PostgreSQL unavailable; user DNS records will be skipped:', error.message);
   }
+
+  try {
+    await safeGuardEngine.start({
+      queryFn: pgConnected ? queryPg : null,
+      autoSync: false,
+      enableReloadPoller: pgConnected
+    });
+    console.log('🛡️ SafeGuard Engine attached to Authoritative/Shielded DNS & DoT listener.');
+  } catch (sgErr) {
+    console.warn('[DNS SafeGuard Init Notice]', sgErr?.message || sgErr);
+  }
+
   const server = dns2.createServer({
     udp: true,
     tcp: true,
@@ -816,7 +1054,7 @@ export async function startDnsServer() {
     });
 
     console.log('====================================================');
-    console.log('🚀 TIWLO AUTHORITATIVE DNS SERVER RUNNING');
+    console.log('🚀 TIWLO AUTHORITATIVE & SAFEGUARD DNS SERVER RUNNING');
     console.log(`📡 Interface: ${DNS_CONFIG.HOST}:${DNS_CONFIG.PORT} (UDP/TCP)`);
     console.log(`🌐 Public edge addresses configured: ${DNS_CONFIG.PUBLIC_EDGE_IP || '-'} / ${DNS_CONFIG.PUBLIC_EDGE_IPV6 || '-'}`);
     console.log(`🛡️ Nameserver glue: ${DNS_CONFIG.PUBLIC_DNS_IP || '-'} / ${DNS_CONFIG.PUBLIC_DNS_IPV6 || '-'}`);
@@ -824,7 +1062,7 @@ export async function startDnsServer() {
       console.warn('⚠️ Configure at least one server address (VITE_SERVER_IPV4 or VITE_SERVER_IPV6) before publishing DNS records.');
     }
     console.log(`🏷️  Nameservers: ${DNS_CONFIG.NS1}, ${DNS_CONFIG.NS2}`);
-    console.log('🛡️  Security: Authoritative-Only (Anti-Amplification DDoS & RRL Active)');
+    console.log('🛡️  Security: Anti-Amplification DDoS & RRL + SafeGuard Shield Active');
     console.log('====================================================');
   } catch (err) {
     console.error('❌ Failed to start DNS Server on port ' + DNS_CONFIG.PORT + ':', err.message);
@@ -832,6 +1070,12 @@ export async function startDnsServer() {
       console.error('👉 TIP: Port 53 requires root privileges or CAP_NET_BIND_SERVICE.');
     }
   }
+
+  startSafeGuardDotServer({
+    host: DNS_CONFIG.HOST,
+    safeHost: getSubdomain(PLATFORM_CONFIG.safeSubdomain),
+    engine: safeGuardEngine
+  });
 
   return server;
 }

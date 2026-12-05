@@ -51,6 +51,7 @@ export function getDefaultPlatformDnsRecords() {
   addAddress('dns2', PLATFORM_CONFIG.dns2Subdomain, dns4, dns6);
   addAddress('mail', PLATFORM_CONFIG.mtaSubdomain, mail4, mail6);
   addAddress('server', 'server', edge4, edge6);
+  addAddress('safe', PLATFORM_CONFIG.safeSubdomain, edge4, edge6);
 
   add('ns:primary', '@', 'NS', ns1, PLATFORM_CONFIG.dnsNsTtl);
   add('ns:secondary', '@', 'NS', ns2, PLATFORM_CONFIG.dnsNsTtl);
@@ -89,7 +90,12 @@ export function getDefaultPlatformDnsRecords() {
     PLATFORM_CONFIG.driveSubdomain
   ]);
   for (const label of aliasLabels) {
-    if ([PLATFORM_CONFIG.dns1Subdomain, PLATFORM_CONFIG.dns2Subdomain, PLATFORM_CONFIG.mtaSubdomain].includes(label)) continue;
+    if ([
+      PLATFORM_CONFIG.dns1Subdomain,
+      PLATFORM_CONFIG.dns2Subdomain,
+      PLATFORM_CONFIG.mtaSubdomain,
+      PLATFORM_CONFIG.safeSubdomain
+    ].includes(label)) continue;
     add(`cname:${label}`, label, 'CNAME', zone);
   }
   add('cname:wildcard', '*', 'CNAME', zone);
@@ -190,6 +196,8 @@ export async function restoreMissingCriticalPlatformDnsRecords(database) {
          updated_at = CURRENT_TIMESTAMP
        WHERE system_platform_dns_records.enabled = FALSE
           OR system_platform_dns_records.is_system = FALSE
+          OR system_platform_dns_records.name IS DISTINCT FROM EXCLUDED.name
+          OR system_platform_dns_records.type IS DISTINCT FROM EXCLUDED.type
           OR system_platform_dns_records.content IS DISTINCT FROM EXCLUDED.content
           OR system_platform_dns_records.ttl IS DISTINCT FROM EXCLUDED.ttl
           OR system_platform_dns_records.priority IS DISTINCT FROM EXCLUDED.priority`,

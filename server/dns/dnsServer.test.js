@@ -4,7 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import dns2 from 'dns2';
+import dnsPacket from 'dns-packet';
+import { PLATFORM_CONFIG } from '../config/platformConfig.js';
 import { DNS_CONFIG, handleDnsRequest } from './dnsServer.js';
+import {
+  getDefaultPlatformDnsRecords,
+  restoreMissingCriticalPlatformDnsRecords
+} from './platformDnsRecords.js';
 
 const { Packet } = dns2;
 
@@ -160,4 +166,206 @@ test('resolves free subdomain and droplet CNAME targets cleanly and guards again
   } finally {
     DNS_CONFIG.PUBLIC_EDGE_IP = originalEdgeIpv4;
   }
+});
+
+test('getDefaultPlatformDnsRecords() includes permanent safe:a record and excludes safe from CNAME aliases', () => {
+  const prevEdge4 = process.env.DNS_PUBLIC_EDGE_IP;
+  process.env.DNS_PUBLIC_EDGE_IP = '45.127.246.130';
+  try {
+    const records = getDefaultPlatformDnsRecords();
+    const safeA = records.find(
+      (record) => record.systemKey === 'safe:a' && record.zone === PLATFORM_CONFIG.primaryDomain
+    );
+    assert.ok(safeA, 'Expected safe:a system DNS record');
+    assert.equal(safeA.name, PLATFORM_CONFIG.safeSubdomain);
+    assert.equal(safeA.type, 'A');
+    assert.equal(safeA.content, '45.127.246.130');
+
+    const safeCname = records.find(
+      (record) => record.name === PLATFORM_CONFIG.safeSubdomain && record.type === 'CNAME'
+    );
+    assert.equal(safeCname, undefined, 'Expected safe subdomain not to have a CNAME alias');
+  } finally {
+    if (prevEdge4 === undefined) delete process.env.DNS_PUBLIC_EDGE_IP;
+    else process.env.DNS_PUBLIC_EDGE_IP = prevEdge4;
+  }
+});
+
+test('restoreMissingCriticalPlatformDnsRecords() restores safe record if deleted or disabled in PostgreSQL', async () => {
+  const prevEdge4 = process.env.DNS_PUBLIC_EDGE_IP;
+  process.env.DNS_PUBLIC_EDGE_IP = '45.127.246.130';
+
+  const zone = PLATFORM_CONFIG.primaryDomain;
+  const rowsBySystemKey = new Map();
+  for (const record of getDefaultPlatformDnsRecords()) {
+    rowsBySystemKey.set(`${record.zone}:${record.systemKey}`, {
+      id: record.id,
+      zone: record.zone,
+      name: record.name,
+      type: record.type,
+      content: record.content,
+      ttl: record.ttl,
+      priority: record.priority,
+      system_key: record.systemKey,
+      is_system: true,
+      enabled: true
+    });
+  }
+
+  const mockDb = {
+    async query(sql, params = []) {
+      if (sql.includes('INSERT INTO system_platform_dns_records')) {
+        const [id, rowZone, name, type, content, ttl, priority, systemKey] = params;
+        const compositeKey = `${rowZone}:${systemKey}`;
+        const existing = rowsBySystemKey.get(compositeKey);
+        if (!existing) {
+          rowsBySystemKey.set(compositeKey, {
+            id,
+            zone: rowZone,
+            name,
+            type,
+            content,
+            ttl,
+            priority,
+            system_key: systemKey,
+            is_system: true,
+            enabled: true
+          });
+          return { rowCount: 1 };
+        }
+        const needsRestore = existing.enabled === false
+          || existing.is_system === false
+          || existing.name !== name
+          || existing.type !== type
+          || existing.content !== content
+          || existing.ttl !== ttl
+          || existing.priority !== priority;
+        if (needsRestore) {
+          rowsBySystemKey.set(compositeKey, {
+            ...existing,
+            name,
+            type,
+            content,
+            ttl,
+            priority,
+            is_system: true,
+            enabled: true
+          });
+          return { rowCount: 1 };
+        }
+        return { rowCount: 0 };
+      }
+      if (sql.includes('DELETE FROM system_platform_dns_records')) {
+        const [targetZone, activeKeys = []] = params;
+        const activeSet = new Set(activeKeys);
+        let deleted = 0;
+        for (const [key, row] of rowsBySystemKey.entries()) {
+          if (row.zone === targetZone && row.is_system && (row.type === 'A' || row.type === 'AAAA') && row.system_key && !activeSet.has(key)) {
+            rowsBySystemKey.delete(key);
+            deleted++;
+          }
+        }
+        return { rowCount: deleted };
+      }
+      return { rowCount: 0, rows: [] };
+    }
+  };
+
+  try {
+    const safeKey = `${zone}:safe:a`;
+    assert.ok(rowsBySystemKey.has(safeKey));
+
+    const cleanRes = await restoreMissingCriticalPlatformDnsRecords(mockDb);
+    assert.equal(cleanRes.restoredCount, 0);
+
+    rowsBySystemKey.delete(safeKey);
+    const afterDeleteRes = await restoreMissingCriticalPlatformDnsRecords(mockDb);
+    assert.equal(afterDeleteRes.restoredCount, 1);
+    const restoredAfterDelete = rowsBySystemKey.get(safeKey);
+    assert.ok(restoredAfterDelete);
+    assert.equal(restoredAfterDelete.name, PLATFORM_CONFIG.safeSubdomain);
+    assert.equal(restoredAfterDelete.type, 'A');
+    assert.equal(restoredAfterDelete.content, '45.127.246.130');
+    assert.equal(restoredAfterDelete.is_system, true);
+    assert.equal(restoredAfterDelete.enabled, true);
+
+    rowsBySystemKey.set(safeKey, {
+      ...restoredAfterDelete,
+      enabled: false,
+      is_system: false,
+      content: '198.51.100.99'
+    });
+    const afterDisableRes = await restoreMissingCriticalPlatformDnsRecords(mockDb);
+    assert.equal(afterDisableRes.restoredCount, 1);
+    const healedRow = rowsBySystemKey.get(safeKey);
+    assert.equal(healedRow.enabled, true);
+    assert.equal(healedRow.is_system, true);
+    assert.equal(healedRow.content, '45.127.246.130');
+  } finally {
+    if (prevEdge4 === undefined) delete process.env.DNS_PUBLIC_EDGE_IP;
+    else process.env.DNS_PUBLIC_EDGE_IP = prevEdge4;
+  }
+});
+
+test('handleDnsRequest delegates external queries to SafeGuard engine when enabled and refuses when disabled', async () => {
+  let received = null;
+  const mockEngine = {
+    started: true,
+    settings: { resolverPort53Mode: 'open_shielded' },
+    async resolveDnsQuery(wireBuf, meta) {
+      const req = dnsPacket.decode(wireBuf);
+      const q = req.questions[0];
+      const blocked = q.name.includes('doubleclick.net');
+      return {
+        decision: blocked ? 'blocked' : 'allowed',
+        responseBuffer: dnsPacket.encode({
+          type: 'response',
+          id: req.id,
+          flags: dnsPacket.RECURSION_DESIRED | dnsPacket.RECURSION_AVAILABLE,
+          questions: req.questions,
+          answers: [{
+            type: 'A',
+            class: 'IN',
+            name: q.name,
+            ttl: 60,
+            data: blocked ? '0.0.0.0' : '93.184.216.34'
+          }]
+        }),
+        protocol: meta.protocol
+      };
+    }
+  };
+
+  await handleDnsRequest(
+    createQueryPacket('doubleclick.net', Packet.TYPE.A, 4242),
+    (resp) => { received = resp; },
+    { address: '198.51.100.55', family: 'IPv4' },
+    {
+      isPgActive: () => false,
+      queryPg: async () => ({ rows: [] }),
+      bypassRateLimit: true,
+      safeguardEngine: mockEngine
+    }
+  );
+  assert.ok(Buffer.isBuffer(received), 'Expected raw wire response buffer for Port 53 SafeGuard');
+  const decodedBlocked = dnsPacket.decode(received);
+  assert.equal(decodedBlocked.id, 4242);
+  assert.equal(decodedBlocked.answers[0].data, '0.0.0.0');
+
+  let refusedResp = null;
+  await handleDnsRequest(
+    createQueryPacket('example.com', Packet.TYPE.A, 4343),
+    (resp) => { refusedResp = resp; },
+    { address: '198.51.100.55', family: 'IPv4' },
+    {
+      isPgActive: () => false,
+      queryPg: async () => ({ rows: [] }),
+      bypassRateLimit: true,
+      safeguardEngine: {
+        started: true,
+        settings: { resolverPort53Mode: 'disabled' }
+      }
+    }
+  );
+  assert.equal(refusedResp.header.rcode, Packet.RCODE.REFUSED);
 });

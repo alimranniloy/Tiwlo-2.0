@@ -4,6 +4,7 @@ import { STATE_SCHEMA_SQL } from './stateDocuments.js';
 import { signupIdentitySchema } from './signupIdentitySchema.js';
 import { ensureDiscordSchema } from '../discord/discordSchema.js';
 import { ensurePlatformDnsSchema } from '../dns/platformDnsRecords.js';
+import { ensureSafeGuardSchema } from '../safeguard/safeGuardSchema.js';
 const { Pool } = pg;
 
 // PostgreSQL Connection Pool Configuration
@@ -1543,6 +1544,7 @@ export async function initPgSchema() {
     `);
     await ensureDiscordSchema(p);
     await ensurePlatformDnsSchema(p);
+    await ensureSafeGuardSchema(p);
     await p.query(STATE_SCHEMA_SQL);
     await p.query(signupIdentitySchema);
     await p.query('DELETE FROM system_security_rate_limits WHERE expires_at <= CURRENT_TIMESTAMP');

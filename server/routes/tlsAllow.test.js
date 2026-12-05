@@ -26,7 +26,7 @@ test('TLS ask rejects public IPs and any proxied request carrying forwarding hea
 });
 
 test('Platform managed domains and single-label subdomains are approved for SSL', () => {
-  for (const host of ['tiwlo.com', 'www.tiwlo.com', 'auth.tiwlo.com', 'pick.tiwlo.com', 'uids.app', 'www.uids.app']) {
+  for (const host of ['tiwlo.com', 'www.tiwlo.com', 'auth.tiwlo.com', 'pick.tiwlo.com', 'safe.tiwlo.com', 'uids.app', 'www.uids.app']) {
     assert.equal(PLATFORM_CONFIG.managedDomains.includes(host), true, `Missing managed host: ${host}`);
   }
   assert.equal(isValidPlatformSubdomainHost('qdhqouiwedhq.tiwlo.com'), true);

@@ -45,6 +45,8 @@ import domainRoutes from './routes/domainRoutes.js';
 import subdomainRoutes from './routes/subdomainRoutes.js';
 import { findActiveCustomDomain } from './domains/domainService.js';
 import pickRoutes, { initializePickSchema } from '../pick/index.js';
+import { createSafeGuardDohMiddleware } from './safeguard/safeGuardDohMiddleware.js';
+import { safeGuardEngine } from './safeguard/safeGuardEngine.js';
 
 import socialRoutes, { resumePendingVideoProcessing } from './social/socialRoutes.js';
 import { SocialDB } from './social/socialDb.js';
@@ -135,6 +137,9 @@ app.use(helmet({
   noSniff: true,
   xssFilter: true
 }));
+
+// SafeGuard DoH (/dns-query, /resolve), Apple .mobileconfig, and safe.<domain> portal
+app.use(createSafeGuardDohMiddleware({ engine: safeGuardEngine }));
 
 // ==========================================
 // 2. RATE LIMITING & CORS
@@ -960,6 +965,20 @@ async function startServer() {
     if (pendingVideos > 0) {
       console.log(`[VideoProcessor] Resumed ${pendingVideos} pending media review job(s).`);
     }
+    safeGuardEngine.start({
+      queryFn: queryPg,
+      autoSync: true,
+      enableReloadPoller: true
+    }).then((stats) => {
+      console.log('[SafeGuard Engine] Ready:', JSON.stringify({
+        enabled: stats?.enabled,
+        protectionMode: stats?.protectionMode,
+        loadedPackages: stats?.blocklists?.loadedPackages,
+        activeRulesCount: stats?.activeRulesCount
+      }));
+    }).catch((err) => {
+      console.warn('⚠️ SafeGuard Engine init notice:', err?.message || err);
+    });
   }
 
   let httpsOptions = null;

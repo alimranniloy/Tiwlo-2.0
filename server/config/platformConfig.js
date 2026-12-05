@@ -27,6 +27,7 @@ const configuredDomainList = String(process.env.VITE_MANAGED_DOMAINS || '')
   .map(domain => cleanDomain(domain))
   .filter(Boolean);
 const subdomain = (key, fallback) => String(process.env[key] || fallback).trim().toLowerCase();
+const safeSubdomain = subdomain('VITE_SAFE_SUBDOMAIN', 'safe');
 const serverIpv4 = String(process.env.VITE_SERVER_IPV4 || '').trim();
 const serverIpv6 = String(process.env.VITE_SERVER_IPV6 || '').trim();
 if (serverIpv4 && !isIPv4(serverIpv4)) {
@@ -51,10 +52,14 @@ const managedDomains = Object.freeze([...new Set([
     subdomain('VITE_MAIL_SUBDOMAIN', 'tmail'),
     subdomain('VITE_MTA_SUBDOMAIN', 'mail'),
     subdomain('VITE_DRIVE_SUBDOMAIN', 'drive'),
+    safeSubdomain,
     subdomain('VITE_WWW_SUBDOMAIN', 'www')
   ].map(label => `${label}.${primaryDomain}`)
 ])]);
 const email = (key, fallback) => `${subdomain(key, fallback)}@${primaryDomain}`;
+
+export const getSubdomain = (label, domain = primaryDomain) =>
+  `${label}.${domain}`;
 
 export const PLATFORM_CONFIG = Object.freeze({
   primaryDomain,
@@ -80,6 +85,8 @@ export const PLATFORM_CONFIG = Object.freeze({
   mailSubdomain: subdomain('VITE_MAIL_SUBDOMAIN', 'mail'),
   mtaSubdomain: subdomain('VITE_MTA_SUBDOMAIN', 'mail'),
   driveSubdomain: subdomain('VITE_DRIVE_SUBDOMAIN', 'drive'),
+  safeSubdomain,
+  safeDomain: getSubdomain(safeSubdomain, primaryDomain),
   supportEmail: email('VITE_SUPPORT_EMAIL_LOCAL_PART', 'support'),
   sslEmail: email('VITE_SSL_EMAIL_LOCAL_PART', 'support'),
   adminEmail: email('VITE_ADMIN_EMAIL_LOCAL_PART', 'admin'),
@@ -94,9 +101,6 @@ export const PLATFORM_CONFIG = Object.freeze({
   dkimSelector: process.env.VITE_DKIM_SELECTOR || 'tiwlo',
   emailSenderName: process.env.VITE_EMAIL_SENDER_NAME || 'Tiwlo'
 });
-
-export const getSubdomain = (label, domain = PLATFORM_CONFIG.primaryDomain) =>
-  `${label}.${domain}`;
 
 export const getStoreUrl = (slug) =>
   `https://${String(slug || '').trim()}.${PLATFORM_CONFIG.storeDomain}`;

@@ -37,6 +37,7 @@ function isPlatformControlHost(hostname) {
       getSubdomain(PLATFORM_CONFIG.mailSubdomain),
       getSubdomain(PLATFORM_CONFIG.mtaSubdomain),
       getSubdomain(PLATFORM_CONFIG.driveSubdomain),
+      getSubdomain(PLATFORM_CONFIG.safeSubdomain),
       `api.${PLATFORM_CONFIG.primaryDomain}`,
       `pick.${PLATFORM_CONFIG.primaryDomain}`,
       `www.${PLATFORM_CONFIG.freeSubdomainDomain}`

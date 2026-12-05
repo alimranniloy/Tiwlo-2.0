@@ -42,6 +42,7 @@ import AdminLiveVisitorsView from './AdminLiveVisitorsView';
 import { AdminPinMandatoryPage } from './AdminPinGateModal';
 
 const AdminDiscordBotView = lazy(() => import('./AdminDiscordBotView.jsx'));
+const SafeGuardConsole = lazy(() => import('./safeguard/SafeGuardConsole.jsx'));
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -617,6 +618,25 @@ function AdminDashboardContent({
           <AdminDiscordBotView
             currentUser={currentUser}
             showToast={showToast}
+            onBackToDashboard={() => handleNavigate('dashboard')}
+          />
+        </Suspense>
+      );
+    }
+    if (activeView === 'safeguard' || activeView.startsWith('safeguard/')) {
+      return (
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-8 text-center text-xs text-neutral-500">
+              Loading SafeGuard DNS &amp; Threat Shield...
+            </div>
+          }
+        >
+          <SafeGuardConsole
+            activeSubView={activeView}
+            currentUser={currentUser}
+            showToast={showToast}
+            onNavigate={handleNavigate}
             onBackToDashboard={() => handleNavigate('dashboard')}
           />
         </Suspense>

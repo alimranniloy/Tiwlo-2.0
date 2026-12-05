@@ -28,7 +28,8 @@ export const SSL_CONFIG = {
     getSubdomain(PLATFORM_CONFIG.dns2Subdomain),
     getSubdomain(PLATFORM_CONFIG.mailSubdomain),
     getSubdomain(PLATFORM_CONFIG.mtaSubdomain),
-    getSubdomain(PLATFORM_CONFIG.driveSubdomain)
+    getSubdomain(PLATFORM_CONFIG.driveSubdomain),
+    getSubdomain(PLATFORM_CONFIG.safeSubdomain)
   ],
   CERTBOT_WEBROOT: '/var/www/certbot',
   NGINX_CONF: '/etc/nginx/sites-available/tiwlo',

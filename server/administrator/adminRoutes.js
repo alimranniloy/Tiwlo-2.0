@@ -59,6 +59,7 @@ import { createAdminSupportRouter } from './adminSupportRoutes.js';
 import { createAdminChatSystemRouter } from './adminChatSystemRoutes.js';
 import { createAdminTelemetryRouter } from './adminTelemetryRoutes.js';
 import { createAdminSessionSecurityRouter } from './adminSessionSecurityRoutes.js';
+import { createSafeGuardAdminRouter } from '../safeguard/safeGuardAdminRoutes.js';
 import { getCandidateSessionTokens } from '../security/sessionMetadata.js';
 import { defaultTicketingService } from '../support/ticketingService.js';
 import { buildUserActivityDossier, enrichUsersWithRiskIntel, isSuperAdminAccount } from './identityRiskGraph.js';
@@ -551,6 +552,7 @@ export const adminSupportRouter = createAdminSupportRouter({ requireAdmin, requi
 export const adminChatSystemRouter = createAdminChatSystemRouter({ requireAdmin, requireRecentReauth });
 export const adminTelemetryRouter = createAdminTelemetryRouter({ requireAdmin, requireRecentReauth });
 export const adminSessionSecurityRouter = createAdminSessionSecurityRouter({ requireAdmin, requireRecentReauth, getMasterDb: () => MasterDB });
+export const adminSafeGuardRouter = createSafeGuardAdminRouter({ requireAdmin, requirePermission, requireRecentReauth });
 router.use('/', adminSessionSecurityRouter);
 
 // ---- Enriched Country Flag, Biometric & Identity Dossier Routes (precede adminRiskRouter) ----
@@ -780,6 +782,7 @@ router.use(adminPlatformOpsRouter);
 router.use(adminSupportRouter);
 router.use(adminChatSystemRouter);
 router.use('/telemetry', adminTelemetryRouter);
+router.use('/safeguard', adminSafeGuardRouter);
 
 function requirePermission(permission) {
   return async (req, res, next) => {
@@ -836,7 +839,8 @@ function isProtectedPlatformDnsCollision(record) {
   const cleanName = String(record?.name || '').trim().toLowerCase();
   const cleanType = String(record?.type || '').trim().toUpperCase();
   const cleanContent = String(record?.content || '').trim();
-  const reservedHosts = new Set(['dns1', 'dns2', 'mail', 'auth', 'api', 'www', 'pick', 'tpanel', 'drive', '*']);
+  const safeLabel = String(PLATFORM_CONFIG.safeSubdomain || 'safe').trim().toLowerCase();
+  const reservedHosts = new Set(['dns1', 'dns2', 'mail', 'auth', 'api', 'www', 'pick', 'tpanel', 'drive', 'safe', safeLabel, '*']);
   if (cleanName === '_dmarc' && cleanType === 'TXT') return true;
   if (cleanName.endsWith('._domainkey') && cleanType === 'TXT') return true;
   if (reservedHosts.has(cleanName) && ['A', 'AAAA', 'CNAME', 'NS', 'MX'].includes(cleanType)) return true;

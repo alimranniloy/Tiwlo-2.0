@@ -16,6 +16,7 @@ export const DNS2_SUBDOMAIN = import.meta.env.VITE_DNS2_SUBDOMAIN || 'dns2';
 export const MAIL_SUBDOMAIN = import.meta.env.VITE_MAIL_SUBDOMAIN || 'tmail';
 export const MTA_SUBDOMAIN = import.meta.env.VITE_MTA_SUBDOMAIN || 'mail';
 export const DRIVE_SUBDOMAIN = import.meta.env.VITE_DRIVE_SUBDOMAIN || 'drive';
+export const SAFE_SUBDOMAIN = import.meta.env.VITE_SAFE_SUBDOMAIN || 'safe';
 export const AUTH_DOMAIN = cleanDomain(import.meta.env.VITE_AUTH_DOMAIN, `${AUTH_SUBDOMAIN}.${PLATFORM_DOMAIN}`);
 export const MANAGED_DOMAINS = Object.freeze([...new Set([
   PLATFORM_DOMAIN,
@@ -31,6 +32,7 @@ export const MANAGED_DOMAINS = Object.freeze([...new Set([
   `${MAIL_SUBDOMAIN}.${PLATFORM_DOMAIN}`,
   `${MTA_SUBDOMAIN}.${PLATFORM_DOMAIN}`,
   `${DRIVE_SUBDOMAIN}.${PLATFORM_DOMAIN}`,
+  `${SAFE_SUBDOMAIN}.${PLATFORM_DOMAIN}`,
   ...String(import.meta.env.VITE_MANAGED_DOMAINS || '').split(',').map(domain => cleanDomain(domain)).filter(Boolean)
 ])]);
 export const SERVER_IPV4 = import.meta.env.VITE_SERVER_IPV4 || '';
@@ -41,6 +43,7 @@ export const DNS_SOA_TTL = Math.max(1, Number.parseInt(import.meta.env.VITE_DNS_
 export const DASHBOARD_URL = String(import.meta.env.VITE_DASHBOARD_URL || `https://${FREE_SUBDOMAIN_DOMAIN}`).trim().replace(/\/+$/, '');
 export const PICK_DASHBOARD_URL = `https://pick.${PLATFORM_DOMAIN}`;
 export const MAIL_HOSTNAME = `${MAIL_SUBDOMAIN}.${PLATFORM_DOMAIN}`;
+export const SAFE_HOSTNAME = `${SAFE_SUBDOMAIN}.${PLATFORM_DOMAIN}`;
 export const SUPPORT_EMAIL = `${import.meta.env.VITE_SUPPORT_EMAIL_LOCAL_PART || 'support'}@${PLATFORM_DOMAIN}`;
 export const ADMIN_EMAIL = `${import.meta.env.VITE_ADMIN_EMAIL_LOCAL_PART || 'admin'}@${PLATFORM_DOMAIN}`;
 export const BILLING_EMAIL = `${import.meta.env.VITE_BILLING_EMAIL_LOCAL_PART || 'billing'}@${PLATFORM_DOMAIN}`;
@@ -70,7 +73,8 @@ export const isStorefrontSubdomainHost = (hostname = typeof window === 'undefine
     DNS2_SUBDOMAIN,
     MAIL_SUBDOMAIN,
     MTA_SUBDOMAIN,
-    DRIVE_SUBDOMAIN
+    DRIVE_SUBDOMAIN,
+    SAFE_SUBDOMAIN
   ].filter(Boolean).map(value => String(value).toLowerCase());
   return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) &&
     !reservedLabels.includes(label);

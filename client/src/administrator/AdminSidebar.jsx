@@ -38,6 +38,7 @@ const VIEW_REQUIRED_PERMISSIONS = {
   'server-allocation': ['manage_servers', 'manage_packages_promos'],
   domains: ['manage_dns_domains'],
   dns: ['manage_dns_domains'],
+  safeguard: ['manage_dns_domains', 'manage_users_security'],
   'google-drive': ['manage_servers'],
   users: ['manage_users_security', 'ban_users'],
   'user-profile': ['view_stores', 'manage_stores', 'manage_users_security', 'ban_users'],
@@ -135,6 +136,7 @@ const NAV_SECTIONS = [
       { id: 'server-allocation', label: 'Resource Allocation', icon: Cpu },
       { id: 'domains', label: 'Domains & Subdomains', icon: Globe },
       { id: 'dns', label: 'DNS Records', icon: Network },
+      { id: 'safeguard', label: 'SafeGuard', icon: ShieldCheck },
       { id: 'google-drive', label: 'Google Drive', icon: HardDrive }
     ]
   },

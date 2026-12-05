@@ -39,6 +39,7 @@ services:
         VITE_MAIL_SUBDOMAIN: ${VITE_MAIL_SUBDOMAIN:-tmail}
         VITE_MTA_SUBDOMAIN: ${VITE_MTA_SUBDOMAIN:-mail}
         VITE_DRIVE_SUBDOMAIN: ${VITE_DRIVE_SUBDOMAIN:-drive}
+        VITE_SAFE_SUBDOMAIN: ${VITE_SAFE_SUBDOMAIN:-safe}
     command: ["node", "server/dns/dnsServer.js"]
     restart: unless-stopped
     env_file:
@@ -56,6 +57,9 @@ services:
       VITE_DASHBOARD_URL: ${VITE_DASHBOARD_URL:-https://uids.app}
       VITE_MAIL_SUBDOMAIN: ${VITE_MAIL_SUBDOMAIN:-tmail}
       VITE_MTA_SUBDOMAIN: ${VITE_MTA_SUBDOMAIN:-mail}
+      VITE_SAFE_SUBDOMAIN: ${VITE_SAFE_SUBDOMAIN:-safe}
+      SAFEGUARD_DOT_PORT: "853"
+      SAFEGUARD_CADDY_CERT_DIR: /caddy_data/caddy/certificates
       VITE_DNS_TTL: ${VITE_DNS_TTL:-300}
       VITE_DNS_NS_TTL: ${VITE_DNS_NS_TTL:-86400}
       VITE_DNS_SOA_TTL: ${VITE_DNS_SOA_TTL:-3600}
@@ -87,8 +91,17 @@ services:
         published: "53"
         protocol: udp
         host_ip: "${DNS_BIND_IPV6:-${VITE_SERVER_IPV6:-::1}}"
+      - target: 853
+        published: "853"
+        protocol: tcp
+        host_ip: "${DNS_BIND_IPV4:-${VITE_SERVER_IPV4:-127.0.0.1}}"
+      - target: 853
+        published: "853"
+        protocol: tcp
+        host_ip: "${DNS_BIND_IPV6:-${VITE_SERVER_IPV6:-::1}}"
     volumes:
       - tiwlo_app_data:/app/server/data
+      - caddy_data:/caddy_data:ro
     healthcheck:
       test:
         - CMD
@@ -168,6 +181,7 @@ services:
         VITE_MAIL_SUBDOMAIN: ${VITE_MAIL_SUBDOMAIN:-tmail}
         VITE_MTA_SUBDOMAIN: ${VITE_MTA_SUBDOMAIN:-mail}
         VITE_DRIVE_SUBDOMAIN: ${VITE_DRIVE_SUBDOMAIN:-drive}
+        VITE_SAFE_SUBDOMAIN: ${VITE_SAFE_SUBDOMAIN:-safe}
     restart: unless-stopped
     env_file:
       - ../.env
@@ -199,6 +213,7 @@ services:
       DB_NAME: ${POSTGRES_DB:-tiwlo_master}
       VITE_SERVER_IPV4: ${VITE_SERVER_IPV4:-}
       VITE_SERVER_IPV6: ${VITE_SERVER_IPV6:-}
+      VITE_SAFE_SUBDOMAIN: ${VITE_SAFE_SUBDOMAIN:-safe}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
     volumes:
       - tiwlo_uploads:/app/upload
@@ -238,6 +253,7 @@ services:
       CADDY_TPANEL_HOST: ${VITE_TPANEL_SUBDOMAIN:-tpanel}.${VITE_PRIMARY_DOMAIN:-tiwlo.com}
       CADDY_API_HOST: api.${VITE_PRIMARY_DOMAIN:-tiwlo.com}
       CADDY_DRIVE_HOST: ${VITE_DRIVE_SUBDOMAIN:-drive}.${VITE_PRIMARY_DOMAIN:-tiwlo.com}
+      CADDY_SAFE_HOST: ${VITE_SAFE_SUBDOMAIN:-safe}.${VITE_PRIMARY_DOMAIN:-tiwlo.com}
     ports:
       - "80:80"
       - "443:443"

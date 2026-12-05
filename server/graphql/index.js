@@ -3,6 +3,13 @@ import { MasterDB, TenantDB } from '../db/multiTenant.js';
 import { CloudDB } from '../db/cloud.js';
 import { BillingDB } from '../db/billing.js';
 import { DiscordDB } from '../discord/discordDb.js';
+import {
+  SAFEGUARD_ADMIN_ONLY_FIELDS,
+  SAFEGUARD_GRAPHQL_SDL,
+  SAFEGUARD_MUTATION_FIELDS_SDL,
+  SAFEGUARD_QUERY_FIELDS_SDL,
+  createSafeGuardGraphqlResolvers
+} from '../safeguard/safeGuardGraphql.js';
 import { prepareGraphQLQuery } from './queryLimits.js';
 import { sanitizeProductDescription } from '../routes/catalogHelpers.js';
 
@@ -333,6 +340,7 @@ export const schema = buildSchema(`
     discordWorkspaceOperations(userId: String!): [DiscordWorkspaceOperation]
     cloudBillingAccount(userId: String): CloudBillingAccount
     cloudPaymentGateways: [CloudBillingPaymentGateway]!
+${SAFEGUARD_QUERY_FIELDS_SDL}
   }
 
   type Mutation {
@@ -351,6 +359,7 @@ export const schema = buildSchema(`
     createDiscordServer(userId: String!, input: CreateDiscordServerInput!): DiscordServer
     deleteDiscordBot(userId: String!, id: ID!): Boolean
     deleteDiscordServer(userId: String!, id: ID!): Boolean
+${SAFEGUARD_MUTATION_FIELDS_SDL}
   }
 
   # Discord Bot Manager Schema Types
@@ -543,6 +552,7 @@ export const schema = buildSchema(`
     monthToDateSpent: Float
     projectedCost: Float
   }
+${SAFEGUARD_GRAPHQL_SDL}
 `);
 
 // Root Resolvers mapping directly to the Multi-Tenant Database
@@ -766,7 +776,9 @@ export const rootValue = {
 
   async discordWorkspaceOperations({ userId }) {
     return await DiscordDB.getWorkspaceOperations(userId);
-  }
+  },
+
+  ...createSafeGuardGraphqlResolvers()
 };
 
 // The session determines ownership; GraphQL arguments never grant access.
@@ -774,7 +786,7 @@ const authenticatedRoot = Object.fromEntries(Object.entries(rootValue).map(([nam
   if (['popularImages', 'discordMarketplace'].includes(name)) return resolver(args);
   const user = context?.activeUser;
   if (!user || user.isBanned) throw new Error('Authentication required');
-  if (name === 'tiwiStores' && !['admin', 'super_admin'].includes(user.role)) throw new Error('Administrator access required');
+  if ((name === 'tiwiStores' || SAFEGUARD_ADMIN_ONLY_FIELDS.has(name)) && !['admin', 'super_admin'].includes(user.role)) throw new Error('Administrator access required');
   if (args.userId && ![user.id, user.tiwiId].includes(args.userId)) throw new Error('Account access denied');
   const fields = schema.getQueryType().getFields()[name] || schema.getMutationType().getFields()[name];
   if (fields.args.some(arg => arg.name === 'tiwiId')) {
