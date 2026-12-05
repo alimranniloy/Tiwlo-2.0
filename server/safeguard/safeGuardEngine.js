@@ -167,7 +167,46 @@ function encodeDnsResponse({
   });
 }
 
-function queryUdpUpstream(serverIp, rawQueryBuf, timeoutMs = 2500) {
+const dohUpstreamAgent = new https.Agent({ keepAlive: true, maxSockets: 64, timeout: 1500 });
+
+function isPrivateOrNonRoutableIpv4(a, b) {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return a >= 224;
+}
+
+function extractEcsSubnet(rawIp) {
+  const ip = normalizeIp(rawIp);
+  if (!ip) return null;
+  if (isIPv4(ip)) {
+    const parts = ip.split('.').map((n) => Number.parseInt(n, 10));
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) return null;
+    if (isPrivateOrNonRoutableIpv4(parts[0], parts[1])) return null;
+    const masked = `${parts[0]}.${parts[1]}.${parts[2]}.0`;
+    return { family: 1, ip: masked, prefix: 24, bucket: `${masked}/24` };
+  }
+  if (isIPv6(ip)) {
+    const lower = ip.toLowerCase();
+    if (lower === '::' || lower === '::1' || lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) {
+      return null;
+    }
+    const big = ipv6ToBigInt(lower);
+    if (big === null) return null;
+    const maskedBig = (big >> 72n) << 72n;
+    const hex = [];
+    for (let i = 7; i >= 0; i -= 1) {
+      hex.push(Number((maskedBig >> BigInt(i * 16)) & 0xffffn).toString(16));
+    }
+    const bucket = `${hex.slice(0, 4).join(':')}::/56`;
+    return { family: 2, ip: `${hex.slice(0, 4).join(':')}::`, prefix: 56, bucket };
+  }
+  return null;
+}
+
+function queryUdpUpstream(serverIp, rawQueryBuf, timeoutMs = 1500) {
   return new Promise((resolve, reject) => {
     const family = isIPv6(serverIp) ? 'udp6' : 'udp4';
     const socket = dgram.createSocket(family);
@@ -208,13 +247,14 @@ function queryUdpUpstream(serverIp, rawQueryBuf, timeoutMs = 2500) {
   });
 }
 
-function queryDohUpstream(dohUrl, rawQueryBuf, timeoutMs = 2500) {
+function queryDohUpstream(dohUrl, rawQueryBuf, timeoutMs = 1500) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const req = https.request(
       dohUrl,
       {
         method: 'POST',
+        agent: dohUpstreamAgent,
         headers: {
           'Content-Type': 'application/dns-message',
           Accept: 'application/dns-message',
@@ -583,17 +623,40 @@ export class SafeGuardEngine {
     return { rateLimited: false };
   }
 
-  async #queryUpstreamWire(qname, qtype, resolvers) {
+  async #queryUpstreamWire(qname, qtype, resolvers, { clientIp = null } = {}) {
     const queryId = randomInt(1, 65535);
-    const queryWire = dnsPacket.encode({
+    const ecsInfo = extractEcsSubnet(clientIp);
+    const queryWireNoEcs = dnsPacket.encode({
       type: 'query',
       id: queryId,
       flags: dnsPacket.RECURSION_DESIRED,
       questions: [{ type: qtype, class: 'IN', name: qname }]
     });
+    const queryWire = ecsInfo
+      ? dnsPacket.encode({
+          type: 'query',
+          id: queryId,
+          flags: dnsPacket.RECURSION_DESIRED,
+          questions: [{ type: qtype, class: 'IN', name: qname }],
+          additionals: [{
+            type: 'OPT',
+            name: '.',
+            udpPayloadSize: 1232,
+            extendedRcode: 0,
+            ednsVersion: 0,
+            flags: 0,
+            options: [{
+              code: 8,
+              ip: ecsInfo.ip,
+              sourcePrefixLength: ecsInfo.prefix,
+              scopePrefixLength: 0
+            }]
+          }]
+        })
+      : queryWireNoEcs;
 
     if (typeof this.upstreamResolveFn === 'function') {
-      const customResult = await this.upstreamResolveFn({ qname, qtype, queryWire, resolvers });
+      const customResult = await this.upstreamResolveFn({ qname, qtype, queryWire, resolvers, ecs: ecsInfo });
       if (Buffer.isBuffer(customResult)) {
         const decoded = dnsPacket.decode(customResult);
         return { raw: customResult, decoded, upstreamUsed: resolvers[0] || 'custom' };
@@ -621,29 +684,52 @@ export class SafeGuardEngine {
       }
     }
 
-    let lastErr = null;
-    for (const resolver of resolvers) {
-      try {
-        const raw = resolver.startsWith('https://')
-          ? await queryDohUpstream(resolver, queryWire, 2500)
-          : await queryUdpUpstream(resolver, queryWire, 2500);
-        const decoded = dnsPacket.decode(raw);
-        if (decoded.rcode === 'SERVFAIL') {
-          lastErr = new Error(`Upstream ${resolver} returned SERVFAIL`);
-          continue;
-        }
-        return { raw, decoded, upstreamUsed: resolver };
-      } catch (err) {
-        lastErr = err;
+    const querySingle = async (resolver) => {
+      const stripEcs = resolver === '1.1.1.1' || resolver === '1.0.0.1' || resolver.includes('cloudflare-dns.com');
+      const packetBuf = stripEcs ? queryWireNoEcs : queryWire;
+      const raw = resolver.startsWith('https://')
+        ? await queryDohUpstream(resolver, packetBuf, 1500)
+        : await queryUdpUpstream(resolver, packetBuf, 1500);
+      const decoded = dnsPacket.decode(raw);
+      if (decoded.rcode === 'SERVFAIL') {
+        throw new Error(`Upstream ${resolver} returned SERVFAIL`);
       }
+      return { raw, decoded, upstreamUsed: resolver };
+    };
+
+    if (resolvers.length === 1) {
+      return await querySingle(resolvers[0]);
     }
 
-    throw lastErr || new Error('All upstream DNS resolvers failed');
+    const primaryPromise = querySingle(resolvers[0]);
+    let hedgeTimer;
+    try {
+      const fastWinner = await Promise.race([
+        primaryPromise,
+        new Promise((_, reject) => {
+          hedgeTimer = setTimeout(() => reject(new Error('__HEDGE__')), 150);
+          hedgeTimer.unref?.();
+        })
+      ]);
+      clearTimeout(hedgeTimer);
+      return fastWinner;
+    } catch {
+      clearTimeout(hedgeTimer);
+      const backupPromises = resolvers.slice(1).map((r) => querySingle(r));
+      try {
+        return await Promise.any([primaryPromise, ...backupPromises]);
+      } catch (aggErr) {
+        const firstErr = aggErr?.errors?.[0] || aggErr;
+        throw firstErr || new Error('All upstream DNS resolvers failed');
+      }
+    }
   }
 
-  async #resolveWithCache(qname, qtype, { id, questionName, rd, settings }) {
+  async #resolveWithCache(qname, qtype, { id, questionName, rd, settings, clientIp = null }) {
     const cacheTtlMax = Number(settings.cacheTtlSeconds ?? this.settings.cacheTtlSeconds ?? 300);
-    const cacheKey = `${this.policyVersionHash}:${qname}:${qtype}`;
+    const ecsInfo = extractEcsSubnet(clientIp);
+    const ecsBucket = ecsInfo?.bucket || 'global';
+    const cacheKey = `${this.policyVersionHash}:${ecsBucket}:${qname}:${qtype}`;
 
     if (cacheTtlMax > 0) {
       const cached = this.cache.get(cacheKey);
@@ -693,7 +779,7 @@ export class SafeGuardEngine {
       ? settings.upstreamResolvers
       : DEFAULT_SAFEGUARD_SETTINGS.upstreamResolvers;
 
-    const { raw, decoded, upstreamUsed } = await this.#queryUpstreamWire(qname, qtype, resolvers);
+    const { raw, decoded, upstreamUsed } = await this.#queryUpstreamWire(qname, qtype, resolvers, { clientIp });
     const ttlSeconds = extractEffectiveTtl(decoded, cacheTtlMax);
 
     if (cacheTtlMax > 0 && ttlSeconds > 0 && (decoded.rcode === 'NOERROR' || decoded.rcode === 'NXDOMAIN')) {
@@ -1105,7 +1191,13 @@ export class SafeGuardEngine {
         });
       }
 
-      if (effectiveSettings.blockResponseMode === 'nxdomain') {
+      if (
+        effectiveSettings.blockResponseMode === 'nxdomain' ||
+        qtype === 'HTTPS' ||
+        qtype === 'SVCB' ||
+        qtype === 'UNKNOWN_65' ||
+        qtype === 'UNKNOWN_64'
+      ) {
         const nxBuf = encodeDnsResponse({
           id: packet.id,
           questions: [{ type: qtype, class: 'IN', name: questionName }],
@@ -1173,7 +1265,8 @@ export class SafeGuardEngine {
         id: packet.id,
         questionName,
         rd,
-        settings: effectiveSettings
+        settings: effectiveSettings,
+        clientIp: normIp
       });
       return finalize({
         ...evaluation,

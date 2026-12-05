@@ -247,15 +247,20 @@ test('ZeroBypassVpnAgent blocks canaries, DoH, VPN, NSFW, gambling, and enforces
   assert.equal(gamblingOn.decision, 'blocked');
   assert.equal(gamblingOn.category, 'gambling');
 
-  const googleRewrite = evaluateQueryWithAgents({ qname: 'www.google.com', settings: DEFAULT_SAFEGUARD_SETTINGS, blocklists });
+  const safeSearchSettings = {
+    ...DEFAULT_SAFEGUARD_SETTINGS,
+    safeSearchEnabled: true,
+    youtubeRestrictedMode: true
+  };
+  const googleRewrite = evaluateQueryWithAgents({ qname: 'www.google.com', settings: safeSearchSettings, blocklists });
   assert.equal(googleRewrite.decision, 'rewritten');
   assert.equal(googleRewrite.agentName, 'ZeroBypassVpnAgent');
   assert.equal(googleRewrite.rewriteTarget, 'forcesafesearch.google.com');
 
-  const mailGoogle = evaluateQueryWithAgents({ qname: 'mail.google.com', settings: DEFAULT_SAFEGUARD_SETTINGS, blocklists });
+  const mailGoogle = evaluateQueryWithAgents({ qname: 'mail.google.com', settings: safeSearchSettings, blocklists });
   assert.equal(mailGoogle.decision, 'allowed');
 
-  const ytRewrite = evaluateQueryWithAgents({ qname: 'www.youtube.com', settings: DEFAULT_SAFEGUARD_SETTINGS, blocklists });
+  const ytRewrite = evaluateQueryWithAgents({ qname: 'www.youtube.com', settings: safeSearchSettings, blocklists });
   assert.equal(ytRewrite.decision, 'rewritten');
   assert.equal(ytRewrite.rewriteTarget, 'restrict.youtube.com');
 });
@@ -434,7 +439,12 @@ test('SafeGuardEngine resolves wire-format DNS packets (0.0.0.0 sinkhole, NXDOMA
     const blockedAAAA = dnsPacket.decode(blockedAAAABuf);
     assert.equal(blockedAAAA.answers[0].data, '::');
 
-    // 2. SafeSearch rewrite -> CNAME + A
+    // 2. SafeSearch rewrite when enabled -> CNAME + A
+    await db.query(
+      `UPDATE safeguard_settings SET settings = settings || $1::jsonb WHERE key = 'default'`,
+      [JSON.stringify({ safeSearchEnabled: true, youtubeRestrictedMode: true })]
+    );
+    await engine.reloadConfig();
     const safeSearchBuf = await engine.resolveDnsPacket(makeDnsQuery('www.google.com', 'A', 103), {
       clientIp: '192.168.10.25',
       protocol: 'doh'
@@ -519,5 +529,53 @@ test('SafeGuardEngine resolves wire-format DNS packets (0.0.0.0 sinkhole, NXDOMA
     await engine.stop();
     await db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('SafeGuardEngine forwards masked EDNS0 Client Subnet per public ISP and returns NXDOMAIN for blocked HTTPS RR', async () => {
+  const seenEcs = [];
+  const db = new PGlite();
+  const engine = new SafeGuardEngine({
+    upstreamResolveFn: async ({ qname, qtype, ecs }) => {
+      seenEcs.push(ecs ? ecs.bucket : 'none');
+      const data = ecs?.ip === '103.108.140.0'
+        ? '103.108.140.99'
+        : (ecs?.ip === '203.76.96.0' ? '203.76.96.99' : '1.2.3.4');
+      return {
+        rcode: 'NOERROR',
+        upstreamUsed: '8.8.8.8',
+        answers: [{ type: qtype, class: 'IN', name: qname, ttl: 120, data }]
+      };
+    }
+  });
+
+  try {
+    await ensureSafeGuardSchema(db);
+    await db.query(
+      `UPDATE safeguard_settings SET settings = $1::jsonb WHERE key = 'default'`,
+      [JSON.stringify({ ...DEFAULT_SAFEGUARD_SETTINGS, upstreamResolvers: ['1.1.1.1', '9.9.9.9', '8.8.8.8'], safeSearchEnabled: true, youtubeRestrictedMode: true })]
+    );
+    await ensureSafeGuardSchema(db);
+    const migrated = (await db.query("SELECT settings FROM safeguard_settings WHERE key = 'default'")).rows[0].settings;
+    assert.equal(migrated.upstreamResolvers[0], '8.8.8.8');
+    assert.equal(migrated.youtubeRestrictedMode, false);
+
+    await engine.start({ queryFn: db.query.bind(db), autoSync: false, enableReloadPoller: false });
+
+    const r1 = dnsPacket.decode(await engine.resolveDnsPacket(makeDnsQuery('edge.cdn.example', 'A', 501), { clientIp: '103.108.140.55', protocol: 'doh' }));
+    const r2 = dnsPacket.decode(await engine.resolveDnsPacket(makeDnsQuery('edge.cdn.example', 'A', 502), { clientIp: '203.76.96.12', protocol: 'doh' }));
+    const r3 = dnsPacket.decode(await engine.resolveDnsPacket(makeDnsQuery('edge.cdn.example', 'A', 503), { clientIp: '192.168.1.50', protocol: 'udp' }));
+    assert.equal(r1.answers[0].data, '103.108.140.99');
+    assert.equal(r2.answers[0].data, '203.76.96.99');
+    assert.equal(r3.answers[0].data, '1.2.3.4');
+    assert.deepEqual(seenEcs, ['103.108.140.0/24', '203.76.96.0/24', 'none']);
+
+    const httpsWireQuery = makeDnsQuery('doubleclick.net', 'A', 504);
+    httpsWireQuery.writeUInt16BE(65, httpsWireQuery.length - 4); // DNS TYPE=HTTPS (65)
+    const httpsBlocked = dnsPacket.decode(await engine.resolveDnsPacket(httpsWireQuery, { clientIp: '103.108.140.55', protocol: 'doh' }));
+    assert.equal(httpsBlocked.rcode, 'NXDOMAIN');
+  } finally {
+    await engine.stop();
+    await db.close();
   }
 });

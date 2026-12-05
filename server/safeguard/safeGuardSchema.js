@@ -10,8 +10,8 @@ export const DEFAULT_SAFEGUARD_SETTINGS = Object.freeze({
   protectionMode: 'strict',
   resolverPort53Mode: 'open_shielded',
   blockResponseMode: 'zero_ip',
-  safeSearchEnabled: true,
-  youtubeRestrictedMode: true,
+  safeSearchEnabled: false,
+  youtubeRestrictedMode: false,
   antiVpnEnabled: true,
   antiDohBypassEnabled: true,
   blockCanaryDomains: true,
@@ -26,7 +26,7 @@ export const DEFAULT_SAFEGUARD_SETTINGS = Object.freeze({
   firewallAmplificationGuard: true,
   firewallAutoQuarantine: true,
   emergencyKillSwitch: false,
-  upstreamResolvers: Object.freeze(['1.1.1.1', '9.9.9.9', '8.8.8.8']),
+  upstreamResolvers: Object.freeze(['8.8.8.8', 'https://dns.google/dns-query', '1.1.1.1', 'https://cloudflare-dns.com/dns-query']),
   cacheTtlSeconds: 300,
   autoSyncHours: 12,
   timezone: 'Asia/Dhaka'
@@ -354,6 +354,22 @@ export async function ensureSafeGuardSchema(database) {
      ON CONFLICT (key) DO NOTHING`,
     ['default', JSON.stringify(DEFAULT_SAFEGUARD_SETTINGS)]
   );
+
+  await query(
+    `UPDATE safeguard_settings
+     SET settings = settings || $2::jsonb,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE key = $1
+       AND settings->'upstreamResolvers' = '["1.1.1.1","9.9.9.9","8.8.8.8"]'::jsonb`,
+    [
+      'default',
+      JSON.stringify({
+        upstreamResolvers: DEFAULT_SAFEGUARD_SETTINGS.upstreamResolvers,
+        safeSearchEnabled: DEFAULT_SAFEGUARD_SETTINGS.safeSearchEnabled,
+        youtubeRestrictedMode: DEFAULT_SAFEGUARD_SETTINGS.youtubeRestrictedMode
+      })
+    ]
+  ).catch(() => {});
 
   for (const pkg of DEFAULT_SAFEGUARD_PACKAGES) {
     await query(

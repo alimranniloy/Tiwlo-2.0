@@ -37,6 +37,7 @@ const PRESET_RESOLVERS = [
   { value: '1.0.0.1', label: 'Cloudflare Secondary (1.0.0.1)' },
   { value: '9.9.9.9', label: 'Quad9 Security (9.9.9.9)' },
   { value: '8.8.8.8', label: 'Google Public DNS (8.8.8.8)' },
+  { value: 'https://dns.google/dns-query', label: 'Google DoH (HTTPS)' },
   { value: 'https://cloudflare-dns.com/dns-query', label: 'Cloudflare DoH (HTTPS)' },
   { value: 'https://dns.quad9.net/dns-query', label: 'Quad9 DoH (HTTPS)' }
 ];
