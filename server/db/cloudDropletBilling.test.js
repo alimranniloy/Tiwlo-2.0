@@ -596,3 +596,35 @@ test('custom billingDB integration and expired-purge safeguard in attemptAutoUns
   assert.equal(cleared.graceUntil, null);
   assert.equal(stillSuspended.status, 'suspended');
 });
+
+test('sendDropletProvisionedEmail displays isolated sshGatewayUser and username@ip SSH command', async () => {
+  const mailer = createEmailRecorder();
+  await sendDropletProvisionedEmail({
+    to: 'customer@example.com',
+    name: 'Customer',
+    droplet: {
+      id: 'drp_gw_01',
+      name: 'client-web',
+      ip: '45.127.246.130',
+      publicIpv4: '45.127.246.130',
+      accessUsername: 'root',
+      sshGatewayUser: 'twvps_client-web',
+      sshGatewayCommand: 'ssh twvps_client-web@45.127.246.130',
+      sshPort: 22
+    },
+    invoice: {
+      invoiceNumber: 'INV-VPS-20261214-AABBCC',
+      amount: 12,
+      subtotal: 12,
+      tax: 0,
+      status: 'paid'
+    },
+    sendEmailFn: mailer.fn
+  });
+
+  assert.equal(mailer.sent.length, 1);
+  assert.ok(mailer.sent[0].html.includes('twvps_client-web'));
+  assert.ok(mailer.sent[0].html.includes('ssh twvps_client-web@45.127.246.130'));
+  assert.ok(!mailer.sent[0].html.includes('ssh root@45.127.246.130'));
+  assert.ok(mailer.sent[0].text.includes('ssh twvps_client-web@45.127.246.130'));
+});

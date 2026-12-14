@@ -25,6 +25,8 @@ export const schema = buildSchema(`
     memory: String!
     storage: String!
     ip: String!
+    publicIpv4: String
+    publicIpv4Available: Boolean
     ipv6: String
     internalIp: String
     region: String!

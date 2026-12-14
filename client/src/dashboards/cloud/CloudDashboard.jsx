@@ -1259,7 +1259,11 @@ export default function CloudDashboard({
                                   }`}
                                 />
                                 <span className="font-semibold">{d.name}</span>
-                                <span className="font-mono text-[10px] text-neutral-500">{d.ip || d.regionCode || ''}</span>
+                                <span className="font-mono text-[10px] text-neutral-500">
+                                  {d.sshGatewayUser && d.ip && d.ip !== 'Unavailable'
+                                    ? `${d.sshGatewayUser}@${d.ip}`
+                                    : d.ip || d.regionCode || ''}
+                                </span>
                               </button>
                             ))}
                           </div>

@@ -66,6 +66,8 @@ export async function getCloudDashboardData(userId = null) {
           memory
           storage
           ip
+          publicIpv4
+          publicIpv4Available
           ipv6
           internalIp
           region

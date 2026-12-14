@@ -958,7 +958,13 @@ export default function DropletDetailView({
       droplet?.sshGatewayCommand ||
       (sshGatewayUser && sshGatewayHost ? `ssh ${sshGatewayUser}@${sshGatewayHost}` : null);
     const sshGatewayCommand = rawSshGatewayCommand ? String(rawSshGatewayCommand).replace(/\[([^\]]+)\]/g, '$1') : null;
-    const sshIpv4Cmd = ipv4 ? `ssh ${accessUsername}@${ipv4}${sshPort !== 22 ? ` -p ${sshPort}` : ''}` : null;
+    const effectiveIpv4User = sshGatewayUser || accessUsername;
+    const effectiveIpv4Port = sshGatewayUser ? 22 : sshPort;
+    const sshIpv4Cmd =
+      net.ipv4SshCommand ||
+      (sshGatewayCommand && sshGatewayHost && !sshGatewayHost.includes(':') ? sshGatewayCommand : null) ||
+      (droplet?.sshCommand && !String(droplet.sshCommand).includes(':') ? String(droplet.sshCommand) : null) ||
+      (ipv4 ? `ssh ${effectiveIpv4User}@${ipv4}${effectiveIpv4Port !== 22 ? ` -p ${effectiveIpv4Port}` : ''}` : null);
     const sshIpv6Cmd = sshGatewayCommand && sshGatewayHost?.includes(':')
       ? sshGatewayCommand
       : ipv6
@@ -1681,9 +1687,46 @@ export default function DropletDetailView({
                     <Terminal className="size-4 text-[#1ED760]" aria-hidden="true" />
                     Quick SSH &amp; Network Access
                   </CardTitle>
-                  <CardDescription>Connect via tiwlo.com (Port 443 · any ISP/Wi-Fi) or direct IPv6</CardDescription>
+                  <CardDescription>Use your isolated SSH username on Port 22 or connect via tiwlo.com (Port 443)</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3 text-xs">
+                  {networkInfo.sshIpv4Cmd && (
+                    <div className="rounded-xl border border-[#1ED760]/40 bg-[#1ED760]/[0.06] p-3 dark:border-[#1ED760]/30 dark:bg-[#1ED760]/[0.06]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-neutral-900 dark:text-white">
+                          Direct SSH Login (Port 22 · Unique Username@IP)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy('ov-ssh4', networkInfo.sshIpv4Cmd, 'SSH login command')}
+                          className="inline-flex items-center gap-1 rounded border border-neutral-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-neutral-700 hover:text-black dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200 dark:hover:text-white cursor-pointer"
+                        >
+                          {copiedKey === 'ov-ssh4' ? <Check className="size-3 text-[#1ED760]" /> : <Copy className="size-3" />}
+                          {copiedKey === 'ov-ssh4' ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
+                      <code className="mt-1.5 block break-all select-all font-mono text-[12px] font-semibold text-neutral-950 dark:text-white">
+                        {networkInfo.sshIpv4Cmd}
+                      </code>
+                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-neutral-600 dark:text-neutral-300">
+                        <span>
+                          SSH User:{' '}
+                          <strong className="select-all font-mono text-neutral-950 dark:text-white">
+                            {networkInfo.sshGatewayUser || networkInfo.accessUsername}
+                          </strong>
+                        </span>
+                        {networkInfo.ipv4 && (
+                          <span>
+                            Host IP:{' '}
+                            <strong className="select-all font-mono text-neutral-950 dark:text-white">
+                              {networkInfo.ipv4}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {(() => {
                     const relay = networkInfo.sshRelayCommands;
                     const quickOsMode = sshMethodTab === 'unix' ? 'unix' : 'windows';
@@ -1696,8 +1739,8 @@ export default function DropletDetailView({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-medium text-neutral-700 dark:text-neutral-200">
                             {quickOsMode === 'unix'
-                              ? 'SSH Terminal (Linux / macOS / Termux)'
-                              : 'SSH Terminal (Windows PowerShell / CMD)'}
+                              ? 'HTTPS Relay (Linux / macOS / Termux)'
+                              : 'HTTPS Relay (Windows PowerShell / CMD)'}
                           </span>
                           <div className="flex items-center gap-1.5">
                             <div className="inline-flex rounded border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
@@ -1736,7 +1779,7 @@ export default function DropletDetailView({
                             )}
                           </div>
                         </div>
-                        <code className="mt-1.5 block truncate font-mono text-[11px] text-neutral-900 dark:text-neutral-100">
+                        <code className="mt-1.5 block overflow-x-auto whitespace-nowrap font-mono text-[11px] text-neutral-900 dark:text-neutral-100">
                           {preferredCmd || 'SSH gateway assignment pending'}
                         </code>
                         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200/70 pt-2 text-[11px] text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
@@ -1749,28 +1792,9 @@ export default function DropletDetailView({
                     );
                   })()}
 
-                  {networkInfo.sshIpv4Cmd && (
-                    <div className="rounded-xl border border-neutral-200/80 bg-neutral-50 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-neutral-500">Public IPv4 SSH Command</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy('ov-ssh4', networkInfo.sshIpv4Cmd, 'IPv4 SSH command')}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-700 hover:text-black dark:text-neutral-300 dark:hover:text-white cursor-pointer"
-                        >
-                          {copiedKey === 'ov-ssh4' ? <Check className="size-3 text-[#1ED760]" /> : <Copy className="size-3" />}
-                          {copiedKey === 'ov-ssh4' ? 'Copied' : 'Copy'}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate font-mono text-[11px] text-neutral-900 dark:text-neutral-100">
-                        {networkInfo.sshIpv4Cmd}
-                      </code>
-                    </div>
-                  )}
-
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span className="text-neutral-500">
-                      Gateway User: <strong className="font-mono text-neutral-800 dark:text-neutral-200">{networkInfo.sshGatewayUser || networkInfo.accessUsername}</strong> · Container User{' '}
+                      Gateway User: <strong className="font-mono text-neutral-800 dark:text-neutral-200">{networkInfo.sshGatewayUser || networkInfo.accessUsername}</strong> · Container Shell:{' '}
                       <strong className="font-mono text-neutral-800 dark:text-neutral-200">{networkInfo.accessUsername}</strong>
                     </span>
                     <div className="flex items-center gap-2">
@@ -1807,23 +1831,52 @@ export default function DropletDetailView({
                   <CardDescription>Public or node-routed IPv4 address and SSH endpoint</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3 text-xs">
-                  <div className="flex items-center justify-between gap-2 rounded-xl border border-neutral-200/80 bg-neutral-50 px-3 py-2.5 dark:border-neutral-800 dark:bg-neutral-900/50">
-                    <div>
-                      <div className="text-[11px] text-neutral-500">IPv4 Address</div>
-                      <div className="mt-0.5 font-mono text-sm font-semibold text-neutral-950 dark:text-white">
-                        {networkInfo.ipv4 || '—'}
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-neutral-200/80 bg-neutral-50 px-3 py-2.5 dark:border-neutral-800 dark:bg-neutral-900/50">
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-neutral-500">IPv4 Address</div>
+                        <div className="mt-0.5 truncate font-mono text-sm font-semibold text-neutral-950 dark:text-white">
+                          {networkInfo.ipv4 || '—'}
+                        </div>
                       </div>
+                      {networkInfo.ipv4 && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="shrink-0"
+                          onClick={() => handleCopy('net-ipv4', networkInfo.ipv4, 'IPv4 address')}
+                        >
+                          {copiedKey === 'net-ipv4' ? <Check className="size-3.5 text-[#1ED760]" /> : <Copy className="size-3.5" />}
+                          {copiedKey === 'net-ipv4' ? 'Copied' : 'Copy IP'}
+                        </Button>
+                      )}
                     </div>
-                    {networkInfo.ipv4 && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleCopy('net-ipv4', networkInfo.ipv4, 'IPv4 address')}
-                      >
-                        {copiedKey === 'net-ipv4' ? <Check className="size-3.5 text-[#1ED760]" /> : <Copy className="size-3.5" />}
-                        {copiedKey === 'net-ipv4' ? 'Copied' : 'Copy IP'}
-                      </Button>
-                    )}
+
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-neutral-200/80 bg-neutral-50 px-3 py-2.5 dark:border-neutral-800 dark:bg-neutral-900/50">
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-neutral-500">SSH Login Username</div>
+                        <div className="mt-0.5 truncate font-mono text-sm font-semibold text-neutral-950 dark:text-white">
+                          {networkInfo.sshGatewayUser || networkInfo.accessUsername || '—'}
+                        </div>
+                      </div>
+                      {(networkInfo.sshGatewayUser || networkInfo.accessUsername) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="shrink-0"
+                          onClick={() =>
+                            handleCopy(
+                              'net-ipv4-user',
+                              networkInfo.sshGatewayUser || networkInfo.accessUsername,
+                              'SSH username'
+                            )
+                          }
+                        >
+                          {copiedKey === 'net-ipv4-user' ? <Check className="size-3.5 text-[#1ED760]" /> : <Copy className="size-3.5" />}
+                          {copiedKey === 'net-ipv4-user' ? 'Copied' : 'Copy User'}
+                        </Button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/80 p-3 dark:border-neutral-800 dark:bg-neutral-900/60">
@@ -1962,7 +2015,7 @@ export default function DropletDetailView({
                     <div className="grid grid-cols-1 divide-y divide-neutral-200 rounded-lg border border-neutral-200 bg-white dark:divide-neutral-800 dark:border-neutral-800 dark:bg-neutral-950 md:grid-cols-3 md:divide-x md:divide-y-0">
                       <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                         <div className="min-w-0">
-                          <div className="text-[11px] text-neutral-500">SSH Username (Root Access)</div>
+                          <div className="text-[11px] text-neutral-500">SSH Login Username (Isolated Container)</div>
                           <div className="mt-0.5 truncate font-mono text-xs font-semibold text-neutral-950 dark:text-white">
                             {networkInfo.sshGatewayUser || networkInfo.accessUsername || '—'}
                           </div>

@@ -61,13 +61,16 @@ function resolveSshCommand(item) {
   const gatewayHostClean = item?.sshGatewayHost
     ? String(item.sshGatewayHost).trim().replace(/^\[|\]$/g, '')
     : null;
-  if (
-    item?.publicIpv4Available &&
-    item?.sshGatewayUser &&
-    gatewayHostClean &&
-    !gatewayHostClean.includes(':')
-  ) {
-    return `ssh ${item.sshGatewayUser}@${gatewayHostClean}`;
+  const fallbackIpv4 =
+    item?.publicIpv4 ||
+    (item?.ip && item.ip !== 'Unavailable' && !String(item.ip).includes(':') ? String(item.ip).trim() : null);
+  const directHost = gatewayHostClean && !gatewayHostClean.includes(':') ? gatewayHostClean : fallbackIpv4;
+
+  if (item?.sshGatewayUser && directHost && item?.publicIpv4Available !== false) {
+    return `ssh ${item.sshGatewayUser}@${directHost}`;
+  }
+  if (item?.sshGatewayCommand && !String(item.sshGatewayCommand).includes(':')) {
+    return String(item.sshGatewayCommand).replace(/\[([^\]]+)\]/g, '$1');
   }
   const relay = item?.sshRelayCommands;
   if (relay) {
@@ -80,10 +83,11 @@ function resolveSshCommand(item) {
   }
   if (item?.sshGatewayCommand) return String(item.sshGatewayCommand).replace(/\[([^\]]+)\]/g, '$1');
   if (item?.sshCommand) return String(item.sshCommand).replace(/\[([^\]]+)\]/g, '$1');
-  const username = item?.accessUsername || 'root';
-  const host = item?.publicIpv4 || (item?.ip && item.ip !== 'Unavailable' ? item.ip : null);
-  if (host && item?.sshPort && Number(item.sshPort) !== 22) return `ssh ${username}@${host} -p ${item.sshPort}`;
-  if (host && item?.accessUsername) return `ssh ${username}@${host}`;
+  const username = item?.sshGatewayUser || item?.accessUsername || 'root';
+  if (fallbackIpv4 && item?.sshPort && Number(item.sshPort) !== 22 && !item?.sshGatewayUser) {
+    return `ssh ${username}@${fallbackIpv4} -p ${item.sshPort}`;
+  }
+  if (fallbackIpv4) return `ssh ${username}@${fallbackIpv4}`;
   return null;
 }
 
@@ -554,8 +558,13 @@ export default function DropletsTable({
 
                     {/* IP Address & SSH Command */}
                     <td className="py-3 sm:py-4 px-3 sm:px-4">
-                      <div className="font-mono text-[11px] text-neutral-700 dark:text-neutral-200 font-medium">
-                        {item.ip || item.ipv4 || '—'}
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-neutral-700 dark:text-neutral-200 font-medium">
+                        <span>{item.ip || item.ipv4 || '—'}</span>
+                        {item.sshGatewayUser && (
+                          <span className="rounded bg-neutral-100 dark:bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-500 dark:text-neutral-400">
+                            User: {item.sshGatewayUser}
+                          </span>
+                        )}
                       </div>
                       {item.ipv6 && (
                         <div className="font-mono text-[10px] text-neutral-400 dark:text-neutral-400 truncate max-w-[175px]">
@@ -568,7 +577,7 @@ export default function DropletsTable({
                           className="mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-800/90 px-2 py-1 border border-neutral-200/80 dark:border-neutral-700/70"
                         >
                           <Terminal className="w-3 h-3 text-[#0f7a37] dark:text-[#1ed760] shrink-0" aria-hidden="true" />
-                          <code className="font-mono text-[10px] text-neutral-800 dark:text-neutral-200 select-all truncate max-w-[165px]">
+                          <code className="font-mono text-[10px] text-neutral-800 dark:text-neutral-200 select-all break-all sm:whitespace-nowrap">
                             {sshCommand}
                           </code>
                           <button

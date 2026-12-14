@@ -843,8 +843,24 @@ export async function sendDropletProvisionedEmail({
   const specs = esc(droplet.specs || invoice.specs || `${droplet.vcpus || 1} vCPU · ${droplet.memory || '1 GB'} · ${droplet.storage || '25 GB NVMe'}`);
   const ipv4 = esc(droplet.ipv4 || droplet.ip || invoice.ipv4 || 'Pending');
   const ipv6 = esc(droplet.ipv6 || invoice.ipv6 || 'Not assigned');
-  const sshUser = esc(droplet.accessUsername || droplet.access_username || 'root');
-  const sshPort = droplet.sshPort || droplet.ssh_port ? esc(String(droplet.sshPort || droplet.ssh_port)) : '22';
+  const rawGatewayUser = droplet.sshGatewayUser || droplet.ssh_gateway_user || null;
+  const rawAccessUser = droplet.accessUsername || droplet.access_username || 'root';
+  const effectiveSshUser = rawGatewayUser || rawAccessUser;
+  const sshUser = esc(effectiveSshUser);
+  const sshPort = rawGatewayUser
+    ? '22'
+    : (droplet.sshPort || droplet.ssh_port ? esc(String(droplet.sshPort || droplet.ssh_port)) : '22');
+  const rawHost = droplet.publicIpv4 || droplet.ipv4 || droplet.ip || droplet.sshGatewayHost || invoice.ipv4 || null;
+  const cleanHost = rawHost && rawHost !== 'Pending' && rawHost !== 'Unavailable' ? String(rawHost).trim() : null;
+  const rawSshLogin =
+    droplet.sshGatewayCommand ||
+    droplet.sshCommand ||
+    (cleanHost
+      ? (String(cleanHost).includes(':')
+          ? `ssh ${effectiveSshUser}@[${cleanHost.replace(/^\[|\]$/g, '')}]${sshPort !== '22' ? ` -p ${sshPort}` : ''}`
+          : `ssh ${effectiveSshUser}@${cleanHost}${sshPort !== '22' ? ` -p ${sshPort}` : ''}`)
+      : null);
+  const sshLogin = rawSshLogin ? esc(rawSshLogin) : `${sshUser} (port ${sshPort})`;
 
   const invoiceNumber = esc(invoice.invoiceNumber || invoice.invoice_number || 'INV-VPS-001');
   const currency = esc(invoice.currency || 'USD');
@@ -895,7 +911,8 @@ export async function sendDropletProvisionedEmail({
             <tr><td style="padding: 3px 0; color: #70757a;">Configuration</td><td style="padding: 3px 0; color: #202124;">${specs}</td></tr>
             <tr><td style="padding: 3px 0; color: #70757a;">IPv4 Address</td><td style="padding: 3px 0; color: #202124; font-family: Consolas, monospace;">${ipv4}</td></tr>
             <tr><td style="padding: 3px 0; color: #70757a;">IPv6 Address</td><td style="padding: 3px 0; color: #202124; font-family: Consolas, monospace;">${ipv6}</td></tr>
-            <tr><td style="padding: 3px 0; color: #70757a;">SSH Access</td><td style="padding: 3px 0; color: #202124; font-family: Consolas, monospace;">${sshUser} (port ${sshPort})</td></tr>
+            <tr><td style="padding: 3px 0; color: #70757a;">SSH Username</td><td style="padding: 3px 0; color: #202124; font-family: Consolas, monospace;">${sshUser} (port ${sshPort})</td></tr>
+            <tr><td style="padding: 3px 0; color: #70757a;">SSH Login</td><td style="padding: 3px 0; color: #202124; font-family: Consolas, monospace; font-weight: 600;">${sshLogin}</td></tr>
           </table>
         </td>
       </tr>
@@ -950,7 +967,7 @@ export async function sendDropletProvisionedEmail({
   });
 
   const subject = `Cloud VPS Provisioned: ${droplet.name || droplet.hostname || 'VPS'} [${invoice.invoiceNumber || invoice.invoice_number || 'INV'}]`;
-  const text = `Your Tiwlo Cloud VPS ${droplet.name || ''} (${droplet.specs || ''}, IP: ${droplet.ipv4 || droplet.ip || 'Pending'}, Region: ${droplet.region || ''}) is active. Invoice ${invoice.invoiceNumber || ''} (${prefix}${total}, ${statusLabel}) for ${periodStart} - ${periodEnd}.`;
+  const text = `Your Tiwlo Cloud VPS ${droplet.name || ''} (${droplet.specs || ''}, IP: ${droplet.ipv4 || droplet.ip || 'Pending'}, SSH: ${rawSshLogin || effectiveSshUser}, Region: ${droplet.region || ''}) is active. Invoice ${invoice.invoiceNumber || ''} (${prefix}${total}, ${statusLabel}) for ${periodStart} - ${periodEnd}.`;
 
   return sendEmailFn({
     to: cleanTo,

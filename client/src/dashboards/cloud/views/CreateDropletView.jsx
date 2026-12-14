@@ -1326,7 +1326,8 @@ export default function CreateDropletView({
                     </span>
                   ) : (
                     <span className="mt-1 block text-xs font-medium text-[#0f7a37] dark:text-[#1ed760]">
-                      ✓ {usernameCheck?.reason || 'Isolated per droplet'}
+                      ✓ {usernameCheck?.reason || 'Isolated container user'} · External SSH:{' '}
+                      <code className="font-mono">twvps_{cleanHostname || 'server'}</code>
                     </span>
                   )}
                 </label>
@@ -1489,10 +1490,10 @@ export default function CreateDropletView({
             <div className="flex items-center justify-between gap-3 py-2.5">
               <dt className="flex items-center gap-1 text-neutral-500 dark:text-neutral-400">
                 <Server className="size-3.5" aria-hidden="true" />
-                Access
+                SSH Gateway Login
               </dt>
               <dd className="text-right font-mono font-semibold text-neutral-950 dark:text-white">
-                {cleanUsername || 'root'}@{cleanHostname || '—'}
+                twvps_{cleanHostname || 'server'} (container: {cleanUsername || 'root'})
               </dd>
             </div>
           </dl>
