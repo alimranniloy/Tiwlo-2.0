@@ -26,7 +26,9 @@ import OneProfileSupportView from './views/OneProfileSupportView';
 export default function OneProfileDashboard({
   currentUser,
   setCurrentUser,
-  onNavigateTab
+  onNavigateTab,
+  impersonation = null,
+  onExitImpersonation = null
 }) {
   const [activeView, setActiveView] = useState('home');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -153,6 +155,8 @@ export default function OneProfileDashboard({
           onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
           searchQuery={searchQuery}
           setSearchQuery={setSearchQuery}
+          impersonation={impersonation}
+          onExitImpersonation={onExitImpersonation}
           onNavigateTab={(target) => {
             if (target === 'login' || target === 'landing') {
               if (onNavigateTab) onNavigateTab(target);

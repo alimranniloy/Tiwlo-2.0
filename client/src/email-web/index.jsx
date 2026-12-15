@@ -120,9 +120,21 @@ function OutlookEmailLayout() {
   );
 }
 
-export default function TiwiOutlookEmail({ currentUser = null, onNavigateHome = null, onSignOut = null }) {
+export default function TiwiOutlookEmail({
+  currentUser = null,
+  onNavigateHome = null,
+  onSignOut = null,
+  impersonation = null,
+  onExitImpersonation = null
+}) {
   return (
-    <EmailProvider initialUser={currentUser} onNavigateHome={onNavigateHome} onSignOut={onSignOut}>
+    <EmailProvider
+      initialUser={currentUser}
+      onNavigateHome={onNavigateHome}
+      onSignOut={onSignOut}
+      impersonation={impersonation}
+      onExitImpersonation={onExitImpersonation}
+    >
       <OutlookEmailLayout />
     </EmailProvider>
   );

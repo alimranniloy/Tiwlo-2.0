@@ -8,7 +8,8 @@ import {
   LoaderCircle,
   LogOut,
   MapPin,
-  Navigation2
+  Navigation2,
+  ShieldCheck
 } from 'lucide-react';
 import { applicationFetch as fetch } from '../api/graphqlTransport.js';
 
@@ -78,7 +79,12 @@ function getLocationSettingsUrl() {
   return null;
 }
 
-export default function AddressVerificationView({ onVerified, onSignOut }) {
+export default function AddressVerificationView({
+  onVerified,
+  onSignOut,
+  impersonation = null,
+  onExitImpersonation = null
+}) {
   const [phase, setPhase] = useState('idle');
   const [errorMessage, setErrorMessage] = useState('');
   const [permissionDenied, setPermissionDenied] = useState(false);
@@ -165,6 +171,17 @@ export default function AddressVerificationView({ onVerified, onSignOut }) {
             />
           </div>
           <div className="flex items-center gap-2">
+            {impersonation?.active && onExitImpersonation && (
+              <button
+                type="button"
+                onClick={onExitImpersonation}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 focus:outline-none focus:ring-2 focus:ring-amber-300 cursor-pointer"
+                aria-label="Back to Admin"
+              >
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                <span>Back to Admin</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onSignOut}

@@ -70,6 +70,11 @@ import { getUserTwoFactorStatus, verifyUserTotpOrRecoveryCode } from './userAcco
 import { requireRecentReauth } from '../security/recentReauth.js';
 import { getPgPool, queryPg } from '../db/postgres.js';
 import {
+  exitAdminImpersonation,
+  resolveActiveImpersonationForRequest,
+  revokeImpersonationOnLogout
+} from '../security/adminImpersonation.js';
+import {
   isValidLiveLocation,
   reverseGeocodeAddress
 } from '../db/addressVerification.js';
@@ -2850,6 +2855,12 @@ router.get('/auth/me', async (req, res) => {
 
     const allUsers = await MasterDB.getUsers();
     const freshUser = allUsers.find(u => u.id === targetUser.id || u.tiwiId === targetUser.tiwiId) || targetUser;
+    const meImpersonationState = await resolveActiveImpersonationForRequest({
+      req,
+      activeUserId: freshUser.id,
+      activeSessionToken: token
+    }).catch(() => null);
+    const meImpersonation = meImpersonationState?.publicInfo || null;
 
     if (freshUser.isBanned) {
       return res.json({
@@ -2862,6 +2873,7 @@ router.get('/auth/me', async (req, res) => {
         storeName: freshUser.storeName || freshUser.name || 'Store',
         tiwiId: freshUser.tiwiId || freshUser.storeId || null,
         banReason: freshUser.banReason || 'Your account was disabled due to a violation of platform policies.',
+        ...(meImpersonation ? { impersonation: meImpersonation } : {}),
         user: null
       });
     }
@@ -2890,6 +2902,7 @@ router.get('/auth/me', async (req, res) => {
       success: true,
       authenticated: true,
       sessionToken: token || null,
+      ...(meImpersonation ? { impersonation: meImpersonation } : {}),
       tiwiId,
       storeId: tiwiId,
       user: {
@@ -2911,7 +2924,8 @@ router.get('/auth/me', async (req, res) => {
         planName: freshUser.planName,
         subdomain: freshUser.subdomain,
         billingDetails: freshUser.billingDetails,
-        credits: freshUser.credits !== undefined ? freshUser.credits : 0
+        credits: freshUser.credits !== undefined ? freshUser.credits : 0,
+        ...(meImpersonation ? { impersonation: meImpersonation } : {})
       }
     });
   } catch (err) {
@@ -2932,6 +2946,12 @@ router.get('/auth/sync-session', async (req, res) => {
     const token = sessionData.token;
     const allUsers = await MasterDB.getUsers();
     const freshUser = allUsers.find(u => u.id === targetUser.id || u.tiwiId === targetUser.tiwiId) || targetUser;
+    const impersonationState = await resolveActiveImpersonationForRequest({
+      req,
+      activeUserId: freshUser.id,
+      activeSessionToken: token
+    }).catch(() => null);
+    const impersonation = impersonationState?.publicInfo || null;
 
     if (freshUser.isBanned) {
       return res.json({
@@ -2944,6 +2964,7 @@ router.get('/auth/sync-session', async (req, res) => {
         storeName: freshUser.storeName || freshUser.name || 'Store',
         tiwiId: freshUser.tiwiId || freshUser.storeId || null,
         banReason: freshUser.banReason || 'Your account was disabled due to a violation of platform policies.',
+        ...(impersonation ? { impersonation } : {}),
         user: null
       });
     }
@@ -2974,6 +2995,7 @@ router.get('/auth/sync-session', async (req, res) => {
       sessionToken: token,
       tiwiId,
       storeId: tiwiId,
+      ...(impersonation ? { impersonation } : {}),
       user: {
         id: freshUser.id,
         tiwiId,
@@ -2993,7 +3015,8 @@ router.get('/auth/sync-session', async (req, res) => {
         planName: freshUser.planName,
         subdomain: freshUser.subdomain,
         billingDetails: freshUser.billingDetails,
-        credits: freshUser.credits !== undefined ? freshUser.credits : 0
+        credits: freshUser.credits !== undefined ? freshUser.credits : 0,
+        ...(impersonation ? { impersonation } : {})
       }
     });
   } catch (err) {
@@ -3487,11 +3510,34 @@ router.put('/oneprofile/profile', async (req, res) => {
   }
 });
 
+// Exit active admin impersonation and restore verified administrator session
+router.post('/auth/impersonation/exit', async (req, res) => {
+  try {
+    const result = await exitAdminImpersonation({
+      req,
+      res,
+      setSessionCookie
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(result);
+  } catch (err) {
+    const statusCode = Number(err?.statusCode) || 500;
+    if (statusCode >= 500) {
+      console.error('[Impersonation Exit Error]', err);
+    }
+    return res.status(statusCode).json({
+      error: statusCode >= 500 ? 'Failed to restore administrator session.' : err.message,
+      ...(err?.code ? { code: err.code } : {})
+    });
+  }
+});
+
 // Logout
 router.post('/auth/logout', async (req, res) => {
   try {
     const candidates = getCandidateSessionTokens(req);
     clearSessionCookie(res, req);
+    await revokeImpersonationOnLogout({ req, res, sessionTokens: candidates }).catch(() => {});
 
     for (const tok of candidates) {
       await MasterDB.deleteSession(tok).catch(() => {});

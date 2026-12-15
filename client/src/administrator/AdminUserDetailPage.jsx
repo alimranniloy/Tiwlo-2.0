@@ -16,6 +16,7 @@ import {
   Gift,
   Laptop,
   Lock,
+  LogIn,
   LogOut,
   MailWarning,
   MapPin,
@@ -41,6 +42,7 @@ import {
   Separator
 } from '../components/ui/shadcnPrimitives.jsx';
 import { requestSensitiveActionGrant } from '../security/reauth.js';
+import { activateImpersonationSession } from '../utils/impersonationSession';
 import AdminBiometricVaultCard from './components/AdminBiometricVaultCard.jsx';
 import {
   ADMIN_API_BASE as API_BASE,
@@ -846,6 +848,7 @@ export default function AdminUserDetailPage({
   const [activeTab, setActiveTab] = useState(() => parsedRoute.initialTab);
 
   const [actionLoading, setActionLoading] = useState(false);
+  const [impersonating, setImpersonating] = useState(false);
   const [terminatingSessions, setTerminatingSessions] = useState(false);
   const [revokingBiometric, setRevokingBiometric] = useState(false);
 
@@ -1101,6 +1104,35 @@ export default function AdminUserDetailPage({
     }
   };
 
+  const handleLoginAsUser = async () => {
+    const target = dossier?.user;
+    if (!target?.id) return;
+    setImpersonating(true);
+    try {
+      const res = await adminFetch(
+        `${API_BASE}/admin/users/${encodeURIComponent(target.id)}/impersonate`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { ...getAdminAuthHeaders(), 'Content-Type': 'application/json' },
+          body: '{}'
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.sessionToken || !data?.user) {
+        throw new Error(data?.error || 'Could not log in as user.');
+      }
+      showToast?.(`Signed in as ${data.user.name || data.user.email || 'user'}.`, 'success');
+      activateImpersonationSession({
+        sessionToken: data.sessionToken,
+        user: data.user
+      });
+    } catch (err) {
+      showToast?.(err?.message || 'Could not log in as user.', 'error');
+      setImpersonating(false);
+    }
+  };
+
   const handleBanSubmit = async ({ isBanning }) => {
     const target = dossier?.user;
     if (!target?.id) return;
@@ -1353,6 +1385,18 @@ export default function AdminUserDetailPage({
 
                 {canManageUser && (
                   <>
+                    {String(dossierUser?.id || '') !== String(currentUser?.id || '') && (
+                      <button
+                        type="button"
+                        disabled={actionLoading || impersonating}
+                        onClick={handleLoginAsUser}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1ED760] hover:bg-[#19c354] text-black text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        {impersonating ? 'Signing in...' : 'Login as User'}
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       disabled={actionLoading}

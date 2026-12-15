@@ -80,6 +80,7 @@ import {
 import { normalizeIpv6 } from '../ubuntu/ipv6PoolService.js';
 import { PLATFORM_CONFIG } from '../config/platformConfig.js';
 import { enforceUserAccountHold, restoreUserAccountServices } from '../security/accountLifecycleEnforcer.js';
+import { startAdminImpersonation } from '../security/adminImpersonation.js';
 
 const router = express.Router();
 const PICK_APPEAL_CATEGORY = 'PICK Account Appeal';
@@ -698,6 +699,46 @@ router.get('/users/:id/activity', requireAdmin, async (req, res) => {
   } catch (error) {
     console.error('[Admin User Activity Error]', error.message);
     return res.status(500).json({ error: 'Failed to load user activity dossier.' });
+  }
+});
+
+// POST /api/admin/users/:id/impersonate - Log directly into a user account as an authorized administrator
+router.post('/users/:id/impersonate', requireAdmin, requirePermission('manage_users_security'), async (req, res) => {
+  try {
+    const result = await startAdminImpersonation({
+      adminUser: req.adminUser,
+      adminSessionToken: req.adminSessionToken,
+      targetUserId: req.params.id,
+      req,
+      res
+    });
+
+    await defaultTicketingService.recordStaffPermissionAudit({
+      actor: req.adminUser,
+      action: 'user.impersonate_start',
+      targetType: 'user',
+      targetId: result.user?.id || req.params.id,
+      details: {
+        targetEmail: result.user?.email || null,
+        impersonationId: result.impersonation?.id || null
+      },
+      req
+    }).catch(() => {});
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      ...result
+    });
+  } catch (error) {
+    const statusCode = Number(error?.statusCode) || 500;
+    if (statusCode >= 500) {
+      console.error('[Admin Impersonate Error]', error);
+    }
+    return res.status(statusCode).json({
+      error: statusCode >= 500 ? 'Failed to log in as user.' : error.message,
+      ...(error?.code ? { code: error.code } : {})
+    });
   }
 });
 

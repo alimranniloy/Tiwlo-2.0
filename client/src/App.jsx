@@ -22,6 +22,10 @@ import {
 import { updateSeoMetadata } from './utils/seo';
 import { isVerificationRouteAllowed } from './verification/access';
 import { initVisitorTracker, trackPageView, stopVisitorTracker } from './utils/visitorTracker';
+import {
+  requestExitImpersonationSession,
+  stripImpersonationFromUser
+} from './utils/impersonationSession';
 
 // Dedicated Dashboards (Code-Split via React.lazy)
 const CloudDashboard = lazy(() => import('./dashboards/cloud/CloudDashboard'));
@@ -1043,11 +1047,12 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(() => {
     try {
       const saved = localStorage.getItem('stockpro_user');
-      return saved ? JSON.parse(saved) : null;
+      return saved ? stripImpersonationFromUser(JSON.parse(saved)) : null;
     } catch (e) {
       return null;
     }
   });
+  const [verifiedImpersonation, setVerifiedImpersonation] = useState(null);
   const [selectedStore, setSelectedStore] = useState(getSavedSelectedStore);
   const [storeSelectionReady, setStoreSelectionReady] = useState(() => !getSavedSelectedStore()?.tiwiId);
 
@@ -1175,8 +1180,10 @@ export default function App() {
               if (data.sessionToken) {
                 localStorage.setItem('stockpro_session', data.sessionToken);
               }
-              localStorage.setItem('stockpro_user', JSON.stringify(data.user));
-              setCurrentUser(data.user);
+              const sanitizedUser = stripImpersonationFromUser(data.user);
+              localStorage.setItem('stockpro_user', JSON.stringify(sanitizedUser));
+              setVerifiedImpersonation(data.impersonation?.active ? data.impersonation : null);
+              setCurrentUser(sanitizedUser);
               setAuthChecking(false);
 
               const isUidsAuthorizationRoute = isDashboardSubdomain() && initialPath === 'authorize';
@@ -1284,6 +1291,7 @@ export default function App() {
             sessionStorage.setItem('tiwlo_banned_info', JSON.stringify(banData));
             localStorage.removeItem('stockpro_session');
             localStorage.removeItem('stockpro_user');
+            setVerifiedImpersonation(data.impersonation?.active ? data.impersonation : null);
             setBannedAccountInfo(banData);
             setCurrentUser(null);
             setAuthChecking(false);
@@ -1301,6 +1309,7 @@ export default function App() {
       if (isMounted) {
         localStorage.removeItem('stockpro_session');
         localStorage.removeItem('stockpro_user');
+        setVerifiedImpersonation(null);
         setCurrentUser(null);
         setAuthChecking(false);
         if (isAuthHost) return;
@@ -1705,12 +1714,25 @@ export default function App() {
     setSelectedStore(null);
     setSubscription(null);
     setStoreSelectionReady(true);
+    setVerifiedImpersonation(null);
     setCurrentUser(null);
     showToast('Signed out successfully');
     setDashboardLoading(false);
     setAuthChecking(false);
     setActiveTab('login');
     window.location.replace(getAuthUrl('/login?logout=1'));
+  };
+
+  const handleExitImpersonation = async () => {
+    try {
+      await requestExitImpersonationSession({
+        apiBase: API_BASE,
+        showToast,
+        onInvalidated: () => setVerifiedImpersonation(null)
+      });
+    } catch {
+      // Error toast displayed inside requestExitImpersonationSession
+    }
   };
 
   // Handler for 'Visit Site' button below System Settings in Sidebar
@@ -2263,6 +2285,8 @@ export default function App() {
           (currentUser.addressVerified !== true || activeTab === 'address-verification') ? (
           <AddressVerificationView
             onSignOut={handleLogout}
+            impersonation={verifiedImpersonation}
+            onExitImpersonation={handleExitImpersonation}
             onVerified={() => {
               const verifiedUser = { ...currentUser, addressVerified: true };
               setCurrentUser(verifiedUser);
@@ -2288,6 +2312,8 @@ export default function App() {
             user={currentUser}
             onStartVerification={() => handleTabChange('verification')}
             onSignOut={handleLogout}
+            impersonation={verifiedImpersonation}
+            onExitImpersonation={handleExitImpersonation}
           />
         ) : activeTab === 'not-found' ? (
           <NotFoundView
@@ -2311,6 +2337,8 @@ export default function App() {
       ) : activeTab === 'account-disabled' ? (
         <AccountDisabledView
           bannedInfo={bannedAccountInfo}
+          impersonation={verifiedImpersonation}
+          onExitImpersonation={handleExitImpersonation}
           onSignOut={async () => {
             sessionStorage.removeItem('tiwlo_banned_info');
             localStorage.removeItem('tiwlo_banned_info');
@@ -2529,6 +2557,8 @@ export default function App() {
         <TiwiOutlookEmail
           currentUser={currentUser}
           onSignOut={handleLogout}
+          impersonation={verifiedImpersonation}
+          onExitImpersonation={handleExitImpersonation}
           onNavigateHome={() => {
             if (isMailSubdomain()) {
               window.location.assign(getMainAppUrl('/'));
@@ -2574,6 +2604,8 @@ export default function App() {
           currentUser={currentUser}
           setCurrentUser={setCurrentUser}
           onNavigateTab={handleTabChange}
+          impersonation={verifiedImpersonation}
+          onExitImpersonation={handleExitImpersonation}
           showToast={showToast}
         />
       ) : (activeTab === 'verification' || (typeof activeTab === 'string' && activeTab.startsWith('verification'))) ? (
@@ -2712,6 +2744,8 @@ export default function App() {
             return 'dashboard';
           })()}
           onLogout={handleLogout}
+          impersonation={verifiedImpersonation}
+          onExitImpersonation={handleExitImpersonation}
           onOpenStoreDashboard={handleStoreConsoleLaunch}
           onNavigateTab={handleTabChange}
           showToast={showToast}
@@ -2739,6 +2773,8 @@ export default function App() {
               onUpgrade={() => handleTabChange('pricing')}
               currentUser={currentUser}
               onLogout={handleLogout}
+              impersonation={verifiedImpersonation}
+              onExitImpersonation={handleExitImpersonation}
               onToggleMobileMenu={() => setMobileMenuOpen(true)}
               onNewProduct={() => handleTabChange('add-product')}
               onNavigateTab={handleTabChange}

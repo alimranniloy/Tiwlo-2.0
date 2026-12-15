@@ -11,6 +11,7 @@ import {
   Fingerprint,
   Gift,
   Layers,
+  LogIn,
   MapPin,
   PauseCircle,
   PlayCircle,
@@ -26,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAdminCurrency } from './AdminCurrencyContext';
+import { activateImpersonationSession } from '../utils/impersonationSession';
 
 const API_BASE = window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1')
   ? 'http://localhost:5000/api'
@@ -117,6 +119,7 @@ export default function AdminCustomersView({ onBackToDashboard, onNavigate, show
   const [banReason, setBanReason] = useState('');
   const [identityLockTarget, setIdentityLockTarget] = useState(null);
   const [creditModalTarget, setCreditModalTarget] = useState(null);
+  const [impersonatingUserId, setImpersonatingUserId] = useState(null);
   const [creditForm, setCreditForm] = useState({
     creditType: 'promo',
     operation: 'add',
@@ -283,6 +286,36 @@ export default function AdminCustomersView({ onBackToDashboard, onNavigate, show
       showToast?.(error.message || 'Could not require identity verification.', 'error');
     } finally {
       setActionLoading(false);
+    }
+  };
+
+  // Log directly into customer account as Administrator
+  const handleLoginAsUser = async (customer) => {
+    if (!customer?.id) return;
+    try {
+      setImpersonatingUserId(customer.id);
+      const headers = getAuthHeaders();
+      const response = await fetch(
+        `${API_BASE}/admin/users/${encodeURIComponent(customer.id)}/impersonate`,
+        {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          body: '{}'
+        }
+      );
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result?.success || !result?.sessionToken || !result?.user) {
+        throw new Error(result?.error || 'Could not log in as user.');
+      }
+      showToast?.(`Signed in as ${result.user.name || result.user.email || 'user'}.`, 'success');
+      activateImpersonationSession({
+        sessionToken: result.sessionToken,
+        user: result.user
+      });
+    } catch (error) {
+      showToast?.(error?.message || 'Could not log in as user.', 'error');
+      setImpersonatingUserId(null);
     }
   };
 
@@ -805,6 +838,8 @@ export default function AdminCustomersView({ onBackToDashboard, onNavigate, show
                     c.role !== 'super_admin' &&
                     c.email !== 'tiwloltd@gmail.com' &&
                     (c.role !== 'admin' || currentUser?.role === 'super_admin');
+                  const canLoginAsUser =
+                    canManageAccount && String(c.id || '') !== String(currentUser?.id || '');
 
                   return (
                     <tr
@@ -1052,6 +1087,18 @@ export default function AdminCustomersView({ onBackToDashboard, onNavigate, show
                       {/* Actions */}
                       <td className="px-4 py-3.5 text-right">
                         <div className="flex flex-col items-end gap-1.5">
+                          {canLoginAsUser && (
+                            <button
+                              type="button"
+                              disabled={actionLoading || impersonatingUserId === c.id}
+                              onClick={() => handleLoginAsUser(c)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#1ED760] px-2.5 py-1 text-[11px] font-semibold text-black transition hover:bg-[#19c354] disabled:opacity-50 cursor-pointer"
+                              title="Log in directly to this user's account"
+                            >
+                              <LogIn className="h-3 w-3" />
+                              {impersonatingUserId === c.id ? 'Signing in...' : 'Login as User'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onNavigate?.(`user-profile/${encodeURIComponent(c.id)}`)}

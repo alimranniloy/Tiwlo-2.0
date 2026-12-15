@@ -24,6 +24,8 @@ export default function Header({
   onUpgrade,
   currentUser,
   onLogout,
+  impersonation = null,
+  onExitImpersonation = null,
   onToggleMobileMenu,
   onNewProduct,
   onNavigateTab,
@@ -303,6 +305,19 @@ export default function Header({
                 <LayoutGrid className="size-4 text-neutral-500" />
                 Back to Tiwlo Account
               </button>
+              {impersonation?.active && onExitImpersonation && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowProfileMenu(false);
+                    onExitImpersonation();
+                  }}
+                  className="flex w-full items-center gap-2.5 border-t border-neutral-100 px-4 py-2.5 text-left text-xs font-semibold text-amber-700 transition hover:bg-amber-50 cursor-pointer"
+                >
+                  <ShieldCheck className="size-4" />
+                  Back to Admin
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

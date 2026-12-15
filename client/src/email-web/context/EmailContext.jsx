@@ -6,7 +6,14 @@ import ToastNotification from '../../components/ToastNotification';
 const EmailContext = createContext(null);
 const VALID_FOLDERS = new Set(['inbox', 'sent', 'drafts', 'junk', 'trash', 'archive', 'flagged']);
 
-export function EmailProvider({ children, initialUser = null, onNavigateHome = null, onSignOut = null }) {
+export function EmailProvider({
+  children,
+  initialUser = null,
+  onNavigateHome = null,
+  onSignOut = null,
+  impersonation = null,
+  onExitImpersonation = null
+}) {
   const [currentUser] = useState(() => {
     if (initialUser) return initialUser;
     try {
@@ -540,6 +547,8 @@ export function EmailProvider({ children, initialUser = null, onNavigateHome = n
         showToast,
         onNavigateHome,
         onSignOut,
+        impersonation,
+        onExitImpersonation,
         // Actions
         handleToggleFlag,
         handleToggleRead,

@@ -20,7 +20,13 @@ const API_BASE = window.location.origin.includes('localhost') || window.location
   ? 'http://localhost:5000/api'
   : '/api';
 
-export default function AccountDisabledView({ bannedInfo, onSignOut, onAccountRestored }) {
+export default function AccountDisabledView({
+  bannedInfo,
+  onSignOut,
+  onAccountRestored,
+  impersonation = null,
+  onExitImpersonation = null
+}) {
   const [showAiModal, setShowAiModal] = useState(false);
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
@@ -289,6 +295,17 @@ export default function AccountDisabledView({ bannedInfo, onSignOut, onAccountRe
               <span>Submit an appeal</span>
               <ArrowRight className="w-4 h-4" />
             </button>
+
+            {impersonation?.active && onExitImpersonation && (
+              <button
+                type="button"
+                onClick={onExitImpersonation}
+                className="w-full h-10 px-8 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-full text-[14px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Back to Admin</span>
+              </button>
+            )}
 
             <button
               type="button"

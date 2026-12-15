@@ -41,6 +41,8 @@ export default function OutlookHeader() {
     setActiveTab,
     onNavigateHome,
     onSignOut,
+    impersonation,
+    onExitImpersonation,
     showToast
   } = useEmail();
 
@@ -393,7 +395,20 @@ export default function OutlookHeader() {
                   <ExternalLink className="w-3.5 h-3.5 text-gray-400" />
                 </button>
 
-                <div className="pt-2 mt-1 border-t border-gray-100 dark:border-gray-800">
+                <div className="pt-2 mt-1 border-t border-gray-100 dark:border-gray-800 space-y-1">
+                  {impersonation?.active && onExitImpersonation && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowUserMenu(false);
+                        onExitImpersonation();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-amber-50 dark:hover:bg-amber-950/30 text-amber-700 dark:text-amber-300 transition cursor-pointer text-left font-semibold"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Back to Admin</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

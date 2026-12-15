@@ -6,7 +6,13 @@ import {
   Card,
 } from '../components/ui/shadcnPrimitives';
 
-export default function IdentityRequiredView({ user, onStartVerification, onSignOut }) {
+export default function IdentityRequiredView({
+  user,
+  onStartVerification,
+  onSignOut,
+  impersonation = null,
+  onExitImpersonation = null
+}) {
   const displayName = user?.name?.trim() || '';
   const accountInitial = (displayName[0] || user?.email?.trim()?.[0] || 'T').toUpperCase();
 
@@ -113,14 +119,27 @@ export default function IdentityRequiredView({ user, onStartVerification, onSign
           </div>
 
           <div className="mt-7 flex flex-col-reverse items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <Button
-              variant="outline"
-              size="lg"
-              onClick={onSignOut}
-              className="rounded-full px-5"
-            >
-              Sign out
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="lg"
+                onClick={onSignOut}
+                className="rounded-full px-5"
+              >
+                Sign out
+              </Button>
+              {impersonation?.active && onExitImpersonation && (
+                <Button
+                  variant="outline"
+                  size="lg"
+                  onClick={onExitImpersonation}
+                  className="rounded-full px-4 border-amber-300 text-amber-800 hover:bg-amber-50"
+                >
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                  Back to Admin
+                </Button>
+              )}
+            </div>
             <Button
               variant="primary"
               size="lg"
@@ -169,14 +188,27 @@ export default function IdentityRequiredView({ user, onStartVerification, onSign
         </p>
 
         <div className="mt-7 flex flex-col-reverse items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <Button
-            variant="outline"
-            size="lg"
-            onClick={onSignOut}
-            className="rounded-full px-5"
-          >
-            Sign out
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="lg"
+              onClick={onSignOut}
+              className="rounded-full px-5"
+            >
+              Sign out
+            </Button>
+            {impersonation?.active && onExitImpersonation && (
+              <Button
+                variant="outline"
+                size="lg"
+                onClick={onExitImpersonation}
+                className="rounded-full px-4 border-amber-300 text-amber-800 hover:bg-amber-50"
+              >
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                Back to Admin
+              </Button>
+            )}
+          </div>
           {!isPermanentlyClosed && (
             <Button
               variant="primary"

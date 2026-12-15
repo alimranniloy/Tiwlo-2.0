@@ -220,6 +220,8 @@ export default function CloudDashboard({
   currentUser,
   initialNav = 'dashboard',
   onLogout,
+  impersonation = null,
+  onExitImpersonation = null,
   onOpenStoreDashboard,
   onNavigateTab,
   showToast
@@ -695,6 +697,8 @@ export default function CloudDashboard({
           currentUser={profileUser || currentUser}
           onUserUpdated={(updatedUser) => setProfileUser((prev) => ({ ...(prev || {}), ...updatedUser }))}
           onLogout={onLogout}
+          impersonation={impersonation}
+          onExitImpersonation={onExitImpersonation}
           onOpenStore={currentStore?.tiwiId ? () => launchStoreConsole(currentStore) : null}
           onSwitchStore={() => navigateCloudView('my-online-store')}
           onOpenCreateDroplet={() => {

@@ -1545,6 +1545,25 @@ export async function initPgSchema() {
     await ensureDiscordSchema(p);
     await ensurePlatformDnsSchema(p);
     await ensureSafeGuardSchema(p);
+    await p.query(`
+      CREATE TABLE IF NOT EXISTS admin_impersonation_sessions (
+        id VARCHAR(80) PRIMARY KEY,
+        admin_user_id VARCHAR(64) NOT NULL,
+        admin_session_hash CHAR(64) NOT NULL,
+        target_user_id VARCHAR(64) NOT NULL,
+        impersonated_session_hash CHAR(64) NOT NULL UNIQUE,
+        ip_address VARCHAR(128),
+        user_agent TEXT,
+        expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+        revoked_at TIMESTAMP WITH TIME ZONE,
+        revoked_reason VARCHAR(64),
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_admin_imp_session_hash
+        ON admin_impersonation_sessions(impersonated_session_hash);
+      CREATE INDEX IF NOT EXISTS idx_admin_imp_expires
+        ON admin_impersonation_sessions(expires_at);
+    `);
     await p.query(STATE_SCHEMA_SQL);
     await p.query(signupIdentitySchema);
     await p.query('DELETE FROM system_security_rate_limits WHERE expires_at <= CURRENT_TIMESTAMP');

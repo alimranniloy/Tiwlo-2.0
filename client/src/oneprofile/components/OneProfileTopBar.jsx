@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Search, Bell, ChevronDown, Menu, User, Settings, CreditCard, LogOut } from 'lucide-react';
+import { Search, Bell, ChevronDown, Menu, User, Settings, CreditCard, LogOut, ShieldCheck } from 'lucide-react';
 
 /**
  * OneProfileTopBar Component
@@ -15,7 +15,9 @@ export default function OneProfileTopBar({
   onToggleMobileSidebar,
   searchQuery,
   setSearchQuery,
-  onNavigateTab
+  onNavigateTab,
+  impersonation = null,
+  onExitImpersonation = null
 }) {
   const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -161,6 +163,19 @@ export default function OneProfileTopBar({
                 <span>Settings</span>
               </button>
               <div className="border-t border-neutral-100 my-1" />
+              {impersonation?.active && onExitImpersonation && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileDropdownOpen(false);
+                    onExitImpersonation();
+                  }}
+                  className="w-full text-left px-3.5 py-2 text-amber-700 hover:bg-amber-50 flex items-center gap-2 font-semibold"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Back to Admin</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
