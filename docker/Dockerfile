@@ -105,6 +105,7 @@ COPY --from=builder /app/service ./service
 COPY --from=builder /app/service/TPanel/node_modules ./service/TPanel/node_modules
 COPY --from=builder /app/Tiwi/assets ./Tiwi/assets
 COPY --from=builder /app/service/TPanel/node_modules ./service/TPanel/node_modules
+RUN mkdir -p /app/news/upload/avatars /app/news/upload/photos /app/news/upload/files /app/news/upload/media /app/news/upload/posts
 
 EXPOSE 5000 5001
 

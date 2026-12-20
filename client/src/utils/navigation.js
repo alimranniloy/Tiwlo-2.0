@@ -43,6 +43,35 @@ export function isMailSubdomain() {
   return hostname === MAIL_HOSTNAME || hostname === `${MAIL_SUBDOMAIN}.localhost`;
 }
 
+export function getConfiguredNewsDomain() {
+  if (typeof document !== 'undefined') {
+    const meta = document.querySelector('meta[name="tiwlo-news-domain"]');
+    const content = String(meta?.getAttribute('content') || '').trim().toLowerCase();
+    if (content) return content;
+  }
+  return 'dailybulletin.site';
+}
+
+export function isNewsSiteHost(hostname = typeof window === 'undefined' ? '' : window.location.hostname) {
+  if (typeof document !== 'undefined') {
+    const modeMeta = document.querySelector('meta[name="tiwlo-site-mode"]');
+    if (modeMeta?.getAttribute('content') === 'news') {
+      return true;
+    }
+  }
+  const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!host) return false;
+  const configured = getConfiguredNewsDomain();
+  return (
+    host === configured ||
+    host === `www.${configured}` ||
+    host === 'dailybulletin.site' ||
+    host === 'www.dailybulletin.site' ||
+    host === `news.${PLATFORM_DOMAIN}` ||
+    host === 'news.localhost'
+  );
+}
+
 export function getAuthUrl(path = '') {
   if (typeof window === 'undefined') return '/login';
   const hostname = window.location.hostname.toLowerCase();

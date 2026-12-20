@@ -39,6 +39,7 @@ import AdminStaffSupportView from './AdminStaffSupportView';
 import AdminSupportDeskView from './AdminSupportDeskView';
 import AdminComplianceAuditView from './AdminComplianceAuditView';
 import AdminLiveVisitorsView from './AdminLiveVisitorsView';
+import AdminNewsroomView from './AdminNewsroomView';
 import { AdminPinMandatoryPage } from './AdminPinGateModal';
 
 const AdminDiscordBotView = lazy(() => import('./AdminDiscordBotView.jsx'));
@@ -498,6 +499,19 @@ function AdminDashboardContent({
     }
     if (activeView === 'dns') {
       return <AdminDnsView showToast={showToast} />;
+    }
+    if (activeView === 'newsroom') {
+      return (
+        <AdminNewsroomView
+          onBackToDashboard={() => handleNavigate('dashboard')}
+          onNavigateTab={(target) => {
+            if (target === 'newsroom-desk') {
+              window.open('/newsroom?desk=1', '_blank', 'noopener,noreferrer');
+            }
+          }}
+          showToast={showToast}
+        />
+      );
     }
     if (activeView === 'users') {
       return (

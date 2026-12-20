@@ -35,6 +35,7 @@ import { logActivity } from '../db/storeDataAdapter.js';
 import { requireAdmin } from '../administrator/adminRoutes.js';
 import { enforceStaffIpForLogin } from '../administrator/staffSecurityService.js';
 import { SocialDB } from '../social/socialDb.js';
+import { listConfiguredNewsHostVariants, refreshNewsHostCache } from '../news/newsDb.js';
 import { PLATFORM_CONFIG } from '../config/platformConfig.js';
 import {
   getWebSsoBridgeUrl,
@@ -696,11 +697,13 @@ async function startSocialLogin(provider, req, res) {
   const requestedReturnTo = hasRequestedReturnTo
     ? req.query.return_to
     : `https://${PLATFORM_CONFIG.primaryDomain}/workspace`;
+  await refreshNewsHostCache(false);
   const returnAllowlist = {
     dashboardHost: PLATFORM_CONFIG.dashboardHost,
     dashboardHosts: [PLATFORM_CONFIG.freeSubdomainDomain, PLATFORM_CONFIG.pickDashboardHost],
     mailHost: `${PLATFORM_CONFIG.mailSubdomain}.${PLATFORM_CONFIG.primaryDomain}`,
-    platformHost: PLATFORM_CONFIG.primaryDomain
+    platformHost: PLATFORM_CONFIG.primaryDomain,
+    extraHosts: listConfiguredNewsHostVariants()
   };
   if (!isAllowedSocialReturnUrl(requestedReturnTo, returnAllowlist)) {
     return res.status(400).send('Invalid sign-in return destination.');
@@ -768,13 +771,15 @@ async function completeSocialLogin(provider, req, res) {
     savedState = null;
   }
   clearSocialStateCookie(res, req, provider);
+  await refreshNewsHostCache(false);
   if (!savedState || !sameState(callbackState, savedState.state) ||
       typeof savedState.returnTo !== 'string' ||
       !isAllowedSocialReturnUrl(savedState.returnTo, {
         dashboardHost: PLATFORM_CONFIG.dashboardHost,
         dashboardHosts: [PLATFORM_CONFIG.freeSubdomainDomain, PLATFORM_CONFIG.pickDashboardHost],
         mailHost: `${PLATFORM_CONFIG.mailSubdomain}.${PLATFORM_CONFIG.primaryDomain}`,
-        platformHost: PLATFORM_CONFIG.primaryDomain
+        platformHost: PLATFORM_CONFIG.primaryDomain,
+        extraHosts: listConfiguredNewsHostVariants()
       })) {
     return res.status(400).send('Social sign-in could not verify the OAuth state. Please try again.');
   }
@@ -3027,11 +3032,13 @@ router.get('/auth/sync-session', async (req, res) => {
 router.get('/auth/sso/web-start', async (req, res) => {
   try {
     const returnTo = String(req.query.return_to || '').trim();
+    await refreshNewsHostCache(false);
     const allowedReturn = isAllowedWebSsoReturnUrl(returnTo, {
       dashboardHost: PLATFORM_CONFIG.dashboardHost,
       dashboardHosts: [PLATFORM_CONFIG.freeSubdomainDomain, PLATFORM_CONFIG.pickDashboardHost],
       mailHost: `${PLATFORM_CONFIG.mailSubdomain}.${PLATFORM_CONFIG.primaryDomain}`,
-      platformHost: PLATFORM_CONFIG.primaryDomain
+      platformHost: PLATFORM_CONFIG.primaryDomain,
+      extraHosts: listConfiguredNewsHostVariants()
     });
     if (!allowedReturn) return res.status(400).json({ error: 'Invalid SSO return URL' });
 
@@ -3058,11 +3065,13 @@ router.get('/auth/sso/web-start', async (req, res) => {
 router.post('/auth/sso/web-start', async (req, res) => {
   try {
     const returnTo = String(req.body?.return_to || '').trim();
+    await refreshNewsHostCache(false);
     const allowedReturn = isAllowedWebSsoReturnUrl(returnTo, {
       dashboardHost: PLATFORM_CONFIG.dashboardHost,
       dashboardHosts: [PLATFORM_CONFIG.freeSubdomainDomain, PLATFORM_CONFIG.pickDashboardHost],
       mailHost: `${PLATFORM_CONFIG.mailSubdomain}.${PLATFORM_CONFIG.primaryDomain}`,
-      platformHost: PLATFORM_CONFIG.primaryDomain
+      platformHost: PLATFORM_CONFIG.primaryDomain,
+      extraHosts: listConfiguredNewsHostVariants()
     });
     if (!allowedReturn) return res.status(400).json({ error: 'Invalid SSO return URL' });
 
@@ -3099,11 +3108,13 @@ router.post('/auth/sso/consume-handoff', async (req, res) => {
     const handoff = rows[0];
     if (!handoff) return res.status(401).send('This sign-in link expired or has already been used. Please try again.');
 
+    await refreshNewsHostCache(false);
     const allowlist = {
       dashboardHost: PLATFORM_CONFIG.dashboardHost,
       dashboardHosts: [PLATFORM_CONFIG.freeSubdomainDomain, PLATFORM_CONFIG.pickDashboardHost],
       mailHost: `${PLATFORM_CONFIG.mailSubdomain}.${PLATFORM_CONFIG.primaryDomain}`,
-      platformHost: PLATFORM_CONFIG.primaryDomain
+      platformHost: PLATFORM_CONFIG.primaryDomain,
+      extraHosts: listConfiguredNewsHostVariants()
     };
     if (!isAllowedWebSsoReturnUrl(handoff.return_to, allowlist)) {
       return res.status(400).send('Invalid sign-in destination.');

@@ -1,0 +1,411 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import http from 'node:http';
+import {
+  DEFAULT_NEWS_DOMAIN,
+  getNewsDatabaseUrl,
+  isValidNewsDomain,
+  normalizeNewsDomainInput,
+  resolveNewsHost,
+  setNewsDbTestExecutor
+} from './newsDb.js';
+import {
+  NEWS_UPLOAD_FOLDERS,
+  resolveNewsUploadDiskPath,
+  setNewsUploadRootForTest,
+  storeNewsUpload
+} from './newsMediaStorage.js';
+import newsRoutes, { setNewsRouteAuthForTest } from './newsRoutes.js';
+import { isAllowedWebSsoReturnUrl } from '../security/webSsoReturnUrl.js';
+import { createApplicationGraphQL } from '../graphql/applicationApi.js';
+
+const PNG_1X1_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+function createMemoryNewsExecutor() {
+  const tables = {
+    settings: {
+      id: 'default',
+      site_domain: DEFAULT_NEWS_DOMAIN,
+      site_name: 'Daily Bulletin',
+      active_theme: 'daily-bulletin',
+      tagline: 'Independent English reporting',
+      edition_label: 'Digital Edition',
+      contact_email: 'desk@dailybulletin.site',
+      copyright_text: '© Daily Bulletin Media Group',
+      facebook_page_url: '',
+      twitter_handle: '',
+      breaking_ticker_enabled: false,
+      breaking_banner_text: '',
+      default_card_template: 'gradient-mint',
+      updated_at: new Date().toISOString()
+    },
+    categories: [
+      { id: 'cat-world', name: 'World', slug: 'world', description: 'Global reporting', show_in_nav: true, sort_order: 1 }
+    ],
+    articles: [],
+    reporters: [],
+    comments: [],
+    subscribers: [],
+    polls: [],
+    pollOptions: [],
+    pollVotes: [],
+    media: [],
+    saved: [],
+    follows: [],
+    autopostConfig: {
+      id: 'default',
+      enabled: false,
+      app_id: '',
+      app_secret: '',
+      page_id: '',
+      page_link: '',
+      page_access_token: '',
+      caption_template: '{headline}',
+      default_card_template: 'gradient-mint'
+    },
+    autopostLogs: []
+  };
+
+  async function executor(sql, params = []) {
+    const q = String(sql).replace(/\s+/g, ' ').trim();
+
+    if (/^CREATE TABLE/i.test(q) || /^INSERT INTO news_site_settings/i.test(q) || /^INSERT INTO news_autopost_config/i.test(q)) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (/SELECT COUNT\(\*\)::int AS cnt FROM news_categories/i.test(q)) {
+      return { rows: [{ cnt: tables.categories.length }], rowCount: 1 };
+    }
+    if (/^SELECT \* FROM news_site_settings/i.test(q)) {
+      return { rows: [tables.settings], rowCount: 1 };
+    }
+    if (/^UPDATE news_site_settings SET/i.test(q)) {
+      tables.settings = {
+        ...tables.settings,
+        site_domain: params[0],
+        site_name: params[1],
+        active_theme: params[2],
+        tagline: params[3],
+        edition_label: params[4],
+        contact_email: params[5],
+        copyright_text: params[6],
+        facebook_page_url: params[7],
+        twitter_handle: params[8],
+        breaking_ticker_enabled: params[9],
+        breaking_banner_text: params[10],
+        default_card_template: params[11],
+        updated_at: new Date().toISOString()
+      };
+      return { rows: [tables.settings], rowCount: 1 };
+    }
+    if (/FROM news_categories ORDER BY/i.test(q)) {
+      return { rows: [...tables.categories], rowCount: tables.categories.length };
+    }
+    if (/FROM news_articles WHERE status = 'published'/i.test(q)) {
+      const rows = tables.articles.filter((a) => a.status === 'published');
+      return { rows, rowCount: rows.length };
+    }
+    if (/SELECT \* FROM news_articles ORDER BY/i.test(q)) {
+      return { rows: [...tables.articles], rowCount: tables.articles.length };
+    }
+    if (/INSERT INTO news_articles/i.test(q)) {
+      const row = {
+        id: params[0],
+        slug: params[1],
+        section: params[2],
+        kicker: params[3],
+        headline: params[4],
+        deck: params[5],
+        author: params[6],
+        author_role: params[7],
+        author_user_id: params[8],
+        reporter_id: params[9],
+        location: params[10],
+        published_at: params[11],
+        published_at_ts: new Date().toISOString(),
+        read_time_minutes: params[12],
+        image_url: params[13],
+        image_caption: params[14],
+        image_credit: params[15],
+        body: JSON.parse(params[16]),
+        pull_quote: params[17],
+        key_takeaways: JSON.parse(params[18]),
+        margin_notes: JSON.parse(params[19]),
+        tags: JSON.parse(params[20]),
+        featured: params[21],
+        is_breaking: params[22],
+        status: params[23],
+        views: params[24],
+        card_template: params[25],
+        card_highlight_text: params[26],
+        card_quote_text: params[27],
+        card_speaker_name: params[28],
+        folder_bucket: params[29]
+      };
+      tables.articles.unshift(row);
+      return { rows: [row], rowCount: 1 };
+    }
+    if (/FROM news_reporters/i.test(q)) {
+      return { rows: [...tables.reporters], rowCount: tables.reporters.length };
+    }
+    if (/FROM news_comments/i.test(q)) {
+      return { rows: [...tables.comments], rowCount: tables.comments.length };
+    }
+    if (/FROM news_polls WHERE is_active = TRUE/i.test(q)) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (/FROM news_saved_articles/i.test(q)) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (/FROM news_reporter_follows/i.test(q)) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (/FROM news_subscribers/i.test(q)) {
+      return { rows: [...tables.subscribers], rowCount: tables.subscribers.length };
+    }
+    if (/SELECT \* FROM news_media WHERE folder <> 'files'/i.test(q)) {
+      const rows = tables.media.filter((m) => m.folder !== 'files');
+      return { rows, rowCount: rows.length };
+    }
+    if (/SELECT user_id FROM news_media WHERE storage_rel_path = \$1/i.test(q)) {
+      const row = tables.media.find((m) => m.storage_rel_path === params[0]);
+      return { rows: row ? [{ user_id: row.user_id }] : [], rowCount: row ? 1 : 0 };
+    }
+    if (/INSERT INTO news_media/i.test(q)) {
+      const row = {
+        id: params[0],
+        name: params[1],
+        folder: params[2],
+        category: params[3],
+        section: params[4],
+        article_id: params[5],
+        user_id: params[6],
+        reporter_id: params[7],
+        storage_rel_path: params[8],
+        url: params[9],
+        mime_type: params[10],
+        size_bytes: params[11],
+        sha256: params[12],
+        source: params[13],
+        added_at: params[14]
+      };
+      tables.media.unshift(row);
+      return { rows: [row], rowCount: 1 };
+    }
+    if (/SELECT folder, COUNT\(\*\)::int AS file_count/i.test(q)) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (/SELECT \* FROM news_autopost_config/i.test(q)) {
+      return { rows: [tables.autopostConfig], rowCount: 1 };
+    }
+    if (/FROM news_autopost_logs/i.test(q)) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (/SELECT.*AS total_articles/i.test(q)) {
+      return {
+        rows: [{
+          total_articles: tables.articles.length,
+          published_articles: tables.articles.filter((a) => a.status === 'published').length,
+          draft_articles: tables.articles.filter((a) => a.status === 'draft').length,
+          total_views: 0,
+          total_categories: tables.categories.length,
+          approved_reporters: 0,
+          pending_reporters: 0,
+          total_comments: 0,
+          total_subscribers: 0
+        }],
+        rowCount: 1
+      };
+    }
+    return { rows: [], rowCount: 0 };
+  }
+
+  return { tables, executor };
+}
+
+function startTestServer() {
+  const app = express();
+  app.use(express.json({ limit: '5mb' }));
+  app.use('/api/news', newsRoutes);
+  const appGql = createApplicationGraphQL([['/api/news', newsRoutes]]);
+  app.post('/api/graphql', appGql);
+
+  const server = http.createServer(app);
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+test('news DB URL maps to dedicated "news" database & defaults to dailybulletin.site', () => {
+  process.env.DATABASE_URL = 'postgres://tiwlo:secret@postgres:5432/tiwlo_master';
+  delete process.env.NEWS_DATABASE_URL;
+  assert.equal(getNewsDatabaseUrl(), 'postgres://tiwlo:secret@postgres:5432/news');
+
+  assert.equal(normalizeNewsDomainInput('https://WWW.DailyBulletin.Site/path'), 'dailybulletin.site');
+  assert.equal(isValidNewsDomain('dailybulletin.site'), true);
+  assert.equal(isValidNewsDomain('bad domain'), false);
+  assert.deepEqual(resolveNewsHost('dailybulletin.site')?.canonicalDomain, DEFAULT_NEWS_DOMAIN);
+  assert.deepEqual(resolveNewsHost('www.dailybulletin.site')?.canonicalDomain, DEFAULT_NEWS_DOMAIN);
+});
+
+test('SSO return allowlist authorizes dailybulletin.site while rejecting insecure schemes', () => {
+  const opts = {
+    dashboardHost: 'uids.tiwlo.com',
+    mailHost: 'tmail.tiwlo.com',
+    platformHost: 'tiwlo.com',
+    extraHosts: ['dailybulletin.site', 'www.dailybulletin.site']
+  };
+  assert.equal(isAllowedWebSsoReturnUrl('https://dailybulletin.site/', opts), true);
+  assert.equal(isAllowedWebSsoReturnUrl('https://www.dailybulletin.site/newsroom', opts), true);
+  assert.equal(isAllowedWebSsoReturnUrl('http://dailybulletin.site/', opts), false);
+  assert.equal(isAllowedWebSsoReturnUrl('https://evil.example/', opts), false);
+});
+
+test('Categorized news uploads store into separated folders and block malware & path traversal', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tiwlo-news-upload-'));
+  const mem = createMemoryNewsExecutor();
+  setNewsDbTestExecutor(mem.executor);
+  setNewsUploadRootForTest(tmpDir);
+
+  try {
+    const postAsset = await storeNewsUpload({
+      folder: 'posts',
+      section: 'Politics',
+      articleId: 'art-42',
+      name: 'parliament-photo',
+      dataUrl: `data:image/png;base64,${PNG_1X1_BASE64}`
+    });
+    assert.ok(postAsset.storageRelPath.startsWith('posts/politics/art-42/'));
+    assert.ok(fs.existsSync(path.join(tmpDir, postAsset.storageRelPath)));
+
+    const pdfAsset = await storeNewsUpload({
+      folder: 'files',
+      ownerScope: 'rep-10',
+      userId: 'user-1',
+      name: 'nid-card',
+      dataUrl: `data:application/pdf;base64,${Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF').toString('base64')}`
+    });
+    assert.ok(pdfAsset.storageRelPath.startsWith('files/rep-10/'));
+
+    await assert.rejects(
+      () =>
+        storeNewsUpload({
+          folder: 'photos',
+          name: 'bad-shell',
+          dataUrl: `data:image/png;base64,${Buffer.from('<?php system($_GET["c"]); ?>').toString('base64')}`
+        }),
+      /Only verified|malware/i
+    );
+
+    assert.equal(resolveNewsUploadDiskPath('posts', '../../etc/passwd'), null);
+    assert.equal(NEWS_UPLOAD_FOLDERS.length, 5);
+  } finally {
+    setNewsUploadRootForTest(null);
+    setNewsDbTestExecutor(null);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('News API enforces Tiwlo RBAC, private applicant files, zero dummy data, and runs through Tiwlo /api/graphql', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tiwlo-news-api-'));
+  const mem = createMemoryNewsExecutor();
+  setNewsDbTestExecutor(mem.executor);
+  setNewsUploadRootForTest(tmpDir);
+
+  let currentActor = null;
+  setNewsRouteAuthForTest(() => currentActor);
+
+  const { server, baseUrl } = await startTestServer();
+  try {
+    // 1. Unified Tiwlo GraphQL (/api/graphql) exposes news queries & returns zero dummy data
+    const opsRes = await fetch(`${baseUrl}/api/graphql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: `{ applicationOperations { field method path } }`
+      })
+    });
+    const opsJson = await opsRes.json();
+    const bootstrapOp = opsJson.data.applicationOperations.find((o) => o.path === '/api/news/bootstrap');
+    const siteSettingsOp = opsJson.data.applicationOperations.find((o) => o.path === '/api/news/site-settings' && o.method === 'PUT');
+    assert.ok(bootstrapOp, 'Expected /api/news/bootstrap in GraphQL applicationOperations');
+    assert.ok(siteSettingsOp, 'Expected PUT /api/news/site-settings in GraphQL applicationOperations');
+
+    const gqlRes = await fetch(`${baseUrl}/api/graphql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: `query { ${bootstrapOp.field} { status body } }`
+      })
+    });
+    const gqlJson = await gqlRes.json();
+    const bootstrapResult = gqlJson.data[bootstrapOp.field];
+    assert.equal(bootstrapResult.status, 200);
+    const bootstrapPayload = bootstrapResult.body;
+    assert.equal(bootstrapPayload.articles.length, 0);
+    assert.equal(bootstrapPayload.reporters.length, 0);
+    assert.equal(bootstrapPayload.settings.siteDomain, 'dailybulletin.site');
+    assert.equal(bootstrapPayload.subscribers, undefined);
+
+    // 2. Regular Tiwlo user cannot change site domain or publish articles
+    currentActor = { id: 'u-reader', name: 'Reader', email: 'reader@tiwlo.com', role: 'owner' };
+    const deniedRes = await fetch(`${baseUrl}/api/news/site-settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ siteDomain: 'hijack.example' })
+    });
+    assert.equal(deniedRes.status, 403);
+
+    // 3. Private verification doc stored by another user cannot be fetched by unauthorized reader
+    const privDoc = await storeNewsUpload({
+      folder: 'files',
+      ownerScope: 'rep-applicant',
+      userId: 'u-other',
+      name: 'passport-copy',
+      dataUrl: `data:image/png;base64,${PNG_1X1_BASE64}`
+    });
+    const unauthFileFetch = await fetch(`${baseUrl}${privDoc.url}`);
+    assert.equal(unauthFileFetch.status, 403);
+
+    // 4. Tiwlo Admin logs in with the SAME admin role & updates domain via unified GraphQL mutation
+    currentActor = { id: 'u-admin', name: 'Tiwlo Admin', email: 'admin@tiwlo.com', role: 'admin' };
+    const allowAdminDoc = await fetch(`${baseUrl}${privDoc.url}`);
+    assert.equal(allowAdminDoc.status, 200);
+
+    const updateDomainRes = await fetch(`${baseUrl}/api/graphql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: `mutation ($input: ApplicationInput) {
+          ${siteSettingsOp.field}(input: $input) { status body }
+        }`,
+        variables: {
+          input: {
+            body: {
+              siteDomain: 'customnews.org',
+              siteName: 'Custom Herald'
+            }
+          }
+        }
+      })
+    });
+    const updJson = await updateDomainRes.json();
+    assert.equal(updJson.data[siteSettingsOp.field].status, 200);
+    assert.equal(updJson.data[siteSettingsOp.field].body.settings.siteDomain, 'customnews.org');
+    assert.equal(resolveNewsHost('customnews.org')?.canonicalDomain, 'customnews.org');
+    assert.equal(resolveNewsHost('dailybulletin.site'), null);
+  } finally {
+    setNewsRouteAuthForTest(null);
+    setNewsUploadRootForTest(null);
+    setNewsDbTestExecutor(null);
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

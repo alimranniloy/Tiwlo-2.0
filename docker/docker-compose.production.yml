@@ -101,6 +101,7 @@ services:
         host_ip: "${DNS_BIND_IPV6:-${VITE_SERVER_IPV6:-::1}}"
     volumes:
       - tiwlo_app_data:/app/server/data
+      - tiwlo_news_uploads:/app/news/upload
       - caddy_data:/caddy_data:ro
     healthcheck:
       test:
@@ -269,6 +270,7 @@ volumes:
   tiwlo_pgdata_v2:
   tiwlo_redisdata:
   tiwlo_uploads:
+  tiwlo_news_uploads:
   caddy_data:
   caddy_config:
   tiwlo_app_data:

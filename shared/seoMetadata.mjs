@@ -18,7 +18,8 @@ export function getSeoMetadata({
   dashboardUrl = `https://uids.${platformDomain}`,
   authDomain = `auth.${platformDomain}`,
   storeName = '',
-  customDomain = false
+  customDomain = false,
+  newsSite = null
 }) {
   const host = cleanHost(hostname);
   const path = cleanPath(pathname);
@@ -46,7 +47,23 @@ export function getSeoMetadata({
     canonicalHost: platformDomain
   };
 
-  if (isUidsHost) {
+  if (newsSite) {
+    const siteName = String(newsSite.siteName || 'Daily Bulletin').trim() || 'Daily Bulletin';
+    const canonicalDomain = String(newsSite.canonicalDomain || host || 'dailybulletin.site').trim();
+    const tagline = String(
+      newsSite.tagline ||
+      'Independent English reporting on world affairs, politics, markets, technology, and culture.'
+    ).trim();
+    page = {
+      title: `${siteName} — Independent English News & Analysis`,
+      description: tagline,
+      image: '/news-assets/daily-bulletin-logo.png',
+      imageAlt: `${siteName} independent journalism`,
+      siteName,
+      indexable: true,
+      canonicalHost: canonicalDomain
+    };
+  } else if (isUidsHost) {
     page = {
       title: "UIDS.app | Find Your Project's Home Online",
       description: 'Find a memorable address for your project. Search and claim a uids.app subdomain, then connect your online identity with UIDS.',

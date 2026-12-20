@@ -10,3 +10,7 @@ client/src/verification/engine/api/watchlists
 server/data/db
 server/uploads
 upload
+news/node_modules
+news/dist
+news/.aistudio
+news/upload/*/*

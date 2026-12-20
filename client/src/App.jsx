@@ -11,7 +11,7 @@ import LoginView from './views/LoginView';
 import CreateAccountView from './views/CreateAccountView';
 import { ArrowLeft, RefreshCw, ShieldAlert } from 'lucide-react';
 import TiwloPageLoader, { TiwloTopSyncBar } from './components/TiwloUniqueLoader';
-import { isAuthSubdomain, isDashboardSubdomain, isMailSubdomain, isTPanelSubdomain, getAuthUrl, getMainAppUrl, getMailUrl, getDashboardUrl, getUidsDashboardUrl, getTPanelUrl } from './utils/navigation';
+import { isAuthSubdomain, isDashboardSubdomain, isMailSubdomain, isTPanelSubdomain, isNewsSiteHost, getConfiguredNewsDomain, getAuthUrl, getMainAppUrl, getMailUrl, getDashboardUrl, getUidsDashboardUrl, getTPanelUrl } from './utils/navigation';
 import {
   getPlatformUrl,
   PLATFORM_DOMAIN,
@@ -93,6 +93,9 @@ const OneProfileDashboard = lazy(() => import('./oneprofile'));
 const VerificationFlow = lazy(() => import('./verification'));
 const IdentityRequiredView = lazy(() => import('./verification/IdentityRequiredView'));
 
+// Integrated News Portal (dailybulletin.site / configured custom domain / /newsroom)
+const NewsPortalApp = lazy(() => import('./news/NewsPortalApp'));
+
 // Live Support AI Widget
 const LiveSupportWidget = lazy(() => import('./support/ai/LiveSupportWidget'));
 
@@ -164,6 +167,7 @@ const getSafeReturnToTarget = (value) => {
     const mailUrl = new URL(getMailUrl());
     const tpanelUrl = new URL(getTPanelUrl());
     const pickDashboardUrl = new URL(PICK_DASHBOARD_URL);
+    const configuredNewsHost = getConfiguredNewsDomain();
     const isAllowedOrigin = [
       platformUrl.origin,
       dashboardUrl.origin,
@@ -172,7 +176,11 @@ const getSafeReturnToTarget = (value) => {
       uidsDashboardUrl.origin,
       mailUrl.origin,
       tpanelUrl.origin,
-      pickDashboardUrl.origin
+      pickDashboardUrl.origin,
+      `https://${configuredNewsHost}`,
+      `https://www.${configuredNewsHost}`,
+      'https://dailybulletin.site',
+      'https://www.dailybulletin.site'
     ].includes(target.origin);
     const isLocalTarget = target.protocol === 'http:' &&
       (target.hostname === 'localhost' || target.hostname.endsWith('.localhost'));
@@ -326,6 +334,14 @@ export default function App() {
         return 'email';
       }
       if (isMailSubdomain()) return 'email';
+      if (
+        isNewsSiteHost(hostname) ||
+        pathname === 'newsroom' ||
+        pathname.startsWith('newsroom/') ||
+        pathname === 'dailybulletin'
+      ) {
+        return 'newsroom';
+      }
       if (isStorefrontSubdomainHost(hostname)) return 'store';
 
       // Store Route Detection on the main platform.
@@ -645,6 +661,8 @@ export default function App() {
     const isStorefront =
       isStorefrontSubdomainHost() ||
       activeTab === 'store' ||
+      activeTab === 'newsroom' ||
+      isNewsSiteHost() ||
       pathLower === '/store' ||
       pathLower.startsWith('/store/') ||
       pathLower === '/s' ||
@@ -1258,6 +1276,15 @@ export default function App() {
                 setActiveTab('email');
                 return;
               }
+              if (
+                isNewsSiteHost() ||
+                path === 'newsroom' ||
+                path.startsWith('newsroom/') ||
+                path === 'dailybulletin'
+              ) {
+                setActiveTab('newsroom');
+                return;
+              }
               if (isStorefrontSubdomainHost()) {
                 setActiveTab('store');
                 return;
@@ -1328,7 +1355,9 @@ export default function App() {
           setActiveTab('tpanel');
           return;
         }
-        const isPublicPath = isStorefrontSubdomainHost() ||
+        const isPublicPath = isNewsSiteHost() ||
+          isStorefrontSubdomainHost() ||
+          path === 'newsroom' || path.startsWith('newsroom/') || path === 'dailybulletin' ||
           (!isMailSubdomain() && path === '') || path === 'landing' || path === 'home' ||
           path === 'verification' || path.startsWith('verification/') ||
           path === 'store' || path.startsWith('store/') ||
@@ -1516,13 +1545,18 @@ export default function App() {
       return;
     }
 
+    const configuredNewsHost = getConfiguredNewsDomain();
     const webSsoOrigins = [
       getMainAppUrl(),
       getDashboardUrl(),
       `https://${FREE_SUBDOMAIN_DOMAIN}`,
       getMailUrl(),
       getTPanelUrl(),
-      PICK_DASHBOARD_URL
+      PICK_DASHBOARD_URL,
+      `https://${configuredNewsHost}`,
+      `https://www.${configuredNewsHost}`,
+      'https://dailybulletin.site',
+      'https://www.dailybulletin.site'
     ].map(url => new URL(url).origin);
     if (destination.protocol === 'https:' && webSsoOrigins.includes(destination.origin)) {
       void startWebSsoHandoff(destination.toString());
@@ -2475,7 +2509,7 @@ export default function App() {
             handleTabChange('landing');
           }}
         />
-      ) : (!currentUser && activeTab !== 'store' && activeTab !== 'verification' && activeTab !== 'create-account' && !activeTab.startsWith('create-store') && activeTab !== 'mobile-help-support' && activeTab !== 'help-support/mobile' && activeTab !== 'help-support' && !(typeof activeTab === 'string' && activeTab.startsWith('help-support/')) && activeTab !== 'tpanel' && activeTab !== 'landing' && activeTab !== 'subdomain' && !(typeof activeTab === 'string' && (activeTab.startsWith('subdomain') || activeTab.startsWith('uidis')))) ? (
+      ) : (!currentUser && activeTab !== 'newsroom' && activeTab !== 'store' && activeTab !== 'verification' && activeTab !== 'create-account' && !activeTab.startsWith('create-store') && activeTab !== 'mobile-help-support' && activeTab !== 'help-support/mobile' && activeTab !== 'help-support' && !(typeof activeTab === 'string' && activeTab.startsWith('help-support/')) && activeTab !== 'tpanel' && activeTab !== 'landing' && activeTab !== 'subdomain' && !(typeof activeTab === 'string' && (activeTab.startsWith('subdomain') || activeTab.startsWith('uidis')))) ? (
         <LoginView
           onLoginSuccess={handleLoginSuccess}
           onAccountDisabled={(info) => {
@@ -2510,6 +2544,18 @@ export default function App() {
           }}
           onRegisterSuccess={handleRegisterSuccess}
           showToast={showToast}
+        />
+      ) : activeTab === 'newsroom' ? (
+        <NewsPortalApp
+          tiwloUser={currentUser}
+          onTiwloUserChange={(u) => {
+            if (!u) {
+              setCurrentUser(null);
+            } else {
+              setCurrentUser(stripImpersonationFromUser(u));
+            }
+          }}
+          onBackToTiwlo={isNewsSiteHost() ? null : () => handleTabChange(currentUser ? (currentUser.role === 'admin' || currentUser.role === 'super_admin' ? 'administrator' : 'workspace') : 'landing')}
         />
       ) : activeTab === 'store' ? (
         isStorefrontSubdomainHost() && publicStorefrontLoading ? (
@@ -3103,6 +3149,8 @@ export default function App() {
           : '/';
         const isStorefront =
           isStorefrontSubdomainHost() ||
+          isNewsSiteHost() ||
+          activeTab === 'newsroom' ||
           activeTab === 'store' ||
           pathLower === '/store' ||
           pathLower.startsWith('/store/') ||

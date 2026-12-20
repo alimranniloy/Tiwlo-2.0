@@ -13,6 +13,8 @@ import cookieParser from 'cookie-parser';
 import { configureTrustedProxy } from './security/proxyTrust.js';
 import { PLATFORM_CONFIG, getSubdomain } from './config/platformConfig.js';
 import { getSeoMetadata } from '../shared/seoMetadata.mjs';
+import newsRoutes from './news/newsRoutes.js';
+import { getCachedNewsSiteSettings, initNewsSchema, resolveNewsHostAsync } from './news/newsDb.js';
 
 import { ensureCertificates } from './scripts/generate-cert.js';
 import { queryPg, testPgConnection } from './db/postgres.js';
@@ -205,7 +207,7 @@ app.use(cors({
         return callback(null, true);
       }
       try {
-        if (await findActiveCustomDomain(hostname)) return callback(null, true);
+        if (await findActiveCustomDomain(hostname) || await resolveNewsHostAsync(hostname)) return callback(null, true);
       } catch (error) {
         return callback(error);
       }
@@ -491,10 +493,12 @@ const applicationRoutes = [
   ['/api/plugins/discord', discordRoutes], ['/api/discord', discordRoutes], ['/api', authRoutes], ['/api', userAccountRoutes],
   ['/api/pick', pickRoutes],
   ['/api/domains', domainRoutes], ['/api/cloud', cloudRoutes],
+  ['/api/news', newsRoutes],
   ['/api/verification', verificationRoutes],
   ['/api', securityRoutes], ['/api', systemRoutes], ['/api', storeRoutes]
 ];
 applicationRoutes.forEach(([, router]) => protectAsyncRouter(router));
+app.use('/api/news', newsRoutes);
 let applicationGraphQL;
 app.post('/api/graphql', (req, res, next) => {
   applicationGraphQL ||= createApplicationGraphQL([
@@ -779,6 +783,66 @@ if (pickStaticMiddleware) {
   });
 }
 
+// Serve integrated News Portal domain (default dailybulletin.site, dynamic from PG `news` DB)
+app.use(async (req, res, next) => {
+  try {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const reqPath = req.path || '/';
+    if (
+      reqPath.startsWith('/api') ||
+      reqPath.startsWith('/graphql') ||
+      reqPath.startsWith('/assets') ||
+      reqPath.startsWith('/news-assets') ||
+      /\.[a-z0-9]{1,8}$/i.test(reqPath)
+    ) {
+      return next();
+    }
+    const host = requestHost(req);
+    const newsMatch = await resolveNewsHostAsync(host);
+    if (!newsMatch) return next();
+
+    const distIndexPath = path.join(__dirname, '../client/dist/index.html');
+    if (!fs.existsSync(distIndexPath)) return next();
+
+    const siteSettings = getCachedNewsSiteSettings();
+    const metadata = getSeoMetadata({
+      hostname: host,
+      pathname: reqPath,
+      protocol: req.protocol === 'http' ? 'http:' : 'https:',
+      platformDomain: PLATFORM_CONFIG.primaryDomain,
+      freeSubdomainDomain: PLATFORM_CONFIG.freeSubdomainDomain,
+      mailSubdomain: PLATFORM_CONFIG.mailSubdomain,
+      dashboardUrl: PLATFORM_CONFIG.dashboardUrl,
+      authDomain: PLATFORM_CONFIG.authDomain,
+      newsSite: {
+        siteName: siteSettings.siteName,
+        canonicalDomain: newsMatch.canonicalDomain,
+        tagline: siteSettings.tagline
+      }
+    });
+
+    let html = fs.readFileSync(distIndexPath, 'utf8');
+    const safeDomainAttr = escapeHtml(newsMatch.canonicalDomain);
+    const safeNameAttr = escapeHtml(siteSettings.siteName || 'Daily Bulletin');
+    const siteMetaTag = `<meta name="tiwlo-site-mode" content="news" data-news-domain="${safeDomainAttr}" data-news-site-name="${safeNameAttr}" />`;
+    html = html
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(metadata.title)}</title>\n    ${siteMetaTag}`)
+      .replace(/(<meta\s+name="description"\s+content=")[^"]*(")/i, `$1${escapeHtml(metadata.description)}$2`)
+      .replace(/(<meta\s+property="og:site_name"\s+content=")[^"]*(")/i, `$1${safeNameAttr}$2`)
+      .replace(/(<meta\s+property="og:title"\s+content=")[^"]*(")/i, `$1${escapeHtml(metadata.title)}$2`)
+      .replace(/(<meta\s+property="og:description"\s+content=")[^"]*(")/i, `$1${escapeHtml(metadata.description)}$2`)
+      .replace(/(<meta\s+property="og:url"\s+content=")[^"]*(")/i, `$1${escapeHtml(metadata.canonicalUrl)}$2`)
+      .replace(/(<link\s+rel="canonical"\s+href=")[^"]*(")/i, `$1${escapeHtml(metadata.canonicalUrl)}$2`)
+      .replace(/<\/head>/i, `    <meta name="tiwlo-news-domain" content="${safeDomainAttr}" />\n  </head>`);
+
+    res.vary('Host');
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.type('html').send(html);
+  } catch (err) {
+    return next(err);
+  }
+});
+
 const CLIENT_DIST = path.join(__dirname, '../client/dist');
 if (fs.existsSync(CLIENT_DIST)) {
   app.get('*', async (req, res, next) => {
@@ -811,6 +875,7 @@ if (fs.existsSync(CLIENT_DIST)) {
           ['name', 'googlebot', metadata.robots],
           ['name', 'application-name', metadata.siteName],
           ['name', 'keywords', `${metadata.siteName}, business software, business workspace`],
+          ['name', 'tiwlo-news-domain', getCachedNewsSiteSettings().siteDomain || 'dailybulletin.site'],
           ['property', 'og:type', 'website'],
           ['property', 'og:site_name', metadata.siteName],
           ['property', 'og:title', metadata.title],
@@ -959,6 +1024,7 @@ async function startServer() {
   }
   WhatsAppManager.init().catch(err => console.warn('⚠️ WhatsApp Manager init notice:', err.message));
   await SocialDB.hydrateFromPg();
+  await initNewsSchema().catch(err => console.warn('⚠️ News PostgreSQL init notice:', err?.message || err));
   await DiscordDB.init().catch(err => console.warn('⚠️ DiscordDB init notice:', err.message));
   if (postgresReady) {
     const pendingVideos = await resumePendingVideoProcessing();

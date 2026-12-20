@@ -7,7 +7,7 @@ export function isPickMobileSsoReturnUrl(returnTo) {
     returnTo === PICK_DELIVERY_MOBILE_SSO_RETURN_TO;
 }
 
-export function isAllowedWebSsoReturnUrl(returnTo, { dashboardHost, dashboardHosts = [], mailHost, platformHost }) {
+export function isAllowedWebSsoReturnUrl(returnTo, { dashboardHost, dashboardHosts = [], mailHost, platformHost, extraHosts = [] }) {
   try {
     const target = new URL(returnTo);
     if (
@@ -23,6 +23,9 @@ export function isAllowedWebSsoReturnUrl(returnTo, { dashboardHost, dashboardHos
       ...(typeof dashboardHost === 'string' ? [dashboardHost] : []),
       ...(Array.isArray(dashboardHosts) ? dashboardHosts : [])
     ].map(host => String(host).toLowerCase());
+    const allowedExtraHosts = (Array.isArray(extraHosts) ? extraHosts : [])
+      .map(host => String(host || '').toLowerCase())
+      .filter(Boolean);
     const isDashboardReturn = allowedDashboardHosts.includes(hostname) &&
       !/^\/(api|login|signin|create-account|register|signup|auth)(\/|$)/i.test(target.pathname);
     const isMailReturn = typeof mailHost === 'string' &&
@@ -30,7 +33,9 @@ export function isAllowedWebSsoReturnUrl(returnTo, { dashboardHost, dashboardHos
     const isPlatformReturn = typeof platformHost === 'string' &&
       hostname === platformHost.toLowerCase() &&
       !/^\/(api|login|signin|create-account|register|signup|auth)(\/|$)/i.test(target.pathname);
-    return isDashboardReturn || isMailReturn || isPlatformReturn;
+    const isExtraHostReturn = allowedExtraHosts.includes(hostname) &&
+      !/^\/(api|login|signin|create-account|register|signup|auth)(\/|$)/i.test(target.pathname);
+    return isDashboardReturn || isMailReturn || isPlatformReturn || isExtraHostReturn;
   } catch {
     return false;
   }

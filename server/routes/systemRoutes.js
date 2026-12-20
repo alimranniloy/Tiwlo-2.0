@@ -19,6 +19,7 @@ import { getFfmpegStatus } from '../security/videoProcessor.js';
 import { PLATFORM_CONFIG } from '../config/platformConfig.js';
 import { MasterDB } from '../db/multiTenant.js';
 import { findProvisionableCustomDomain, findActiveFreeSubdomain } from '../domains/domainService.js';
+import { resolveNewsHostAsync } from '../news/newsDb.js';
 import { resolveStorefrontHost } from '../db/storeDataAdapter.js';
 import { hashSecuritySubject, listSecurityEvents, recordSecurityEvent } from '../db/securityPersistence.js';
 import { requireRecentReauth } from '../security/recentReauth.js';
@@ -158,7 +159,9 @@ router.get('/tls/allow', async (req, res) => {
     return res.sendStatus(200);
   }
   try {
-    return res.sendStatus(await findProvisionableCustomDomain(requestedHost) ? 200 : 403);
+    if (await findProvisionableCustomDomain(requestedHost)) return res.sendStatus(200);
+    if (await resolveNewsHostAsync(requestedHost)) return res.sendStatus(200);
+    return res.sendStatus(403);
   } catch (error) {
     console.error('[SystemRoutes] Could not validate custom TLS domain:', error);
     return res.sendStatus(503);

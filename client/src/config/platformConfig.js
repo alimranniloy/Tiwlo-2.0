@@ -52,7 +52,25 @@ export const SECURITY_EMAIL = `${import.meta.env.VITE_SECURITY_EMAIL_LOCAL_PART 
 
 export const getSubdomain = (label, domain = PLATFORM_DOMAIN) => `${label}.${domain}`;
 export const isStorefrontSubdomainHost = (hostname = typeof window === 'undefined' ? '' : window.location.hostname) => {
+  if (typeof document !== 'undefined') {
+    const modeMeta = document.querySelector('meta[name="tiwlo-site-mode"]');
+    if (modeMeta?.getAttribute('content') === 'news') return false;
+  }
   const host = String(hostname || '').toLowerCase().replace(/\.$/, '');
+  const newsMeta = typeof document !== 'undefined'
+    ? String(document.querySelector('meta[name="tiwlo-news-domain"]')?.getAttribute('content') || '').trim().toLowerCase()
+    : '';
+  const newsHost = newsMeta || 'dailybulletin.site';
+  if (
+    host === newsHost ||
+    host === `www.${newsHost}` ||
+    host === 'dailybulletin.site' ||
+    host === 'www.dailybulletin.site' ||
+    host === `news.${PLATFORM_DOMAIN}` ||
+    host === 'news.localhost'
+  ) {
+    return false;
+  }
   const suffix = `.${STORE_DOMAIN}`;
   if (!host.endsWith(suffix)) {
     if (!host.includes('.') || MANAGED_DOMAINS.some(domain => host === domain || host.endsWith(`.${domain}`))) return false;

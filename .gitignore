@@ -20,6 +20,11 @@ keystore.properties
 .env.local
 .env.*.local
 server/data/db/
+news/node_modules/
+news/dist/
+news/.aistudio/
+news/upload/*/*
+!news/upload/*/.gitkeep
 client/src/verification/engine/.venv/
 client/src/verification/engine/engine/models/
 client/src/verification/engine/api/watchlists/
