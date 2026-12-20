@@ -60,8 +60,10 @@ async function operations(origin) {
       method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: '{ applicationOperations { field method path } }' })
     }).then(async response => {
-      const result = await response.json();
-      if (!response.ok || result.errors || !Array.isArray(result.data?.applicationOperations)) throw new Error('GraphQL API is unavailable.');
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.errors || !Array.isArray(result.data?.applicationOperations)) {
+        throw new Error(result?.error || result?.message || 'GraphQL API is unavailable.');
+      }
       return result.data.applicationOperations;
     }).catch(error => { manifests.delete(origin); throw error; }));
   }
@@ -129,9 +131,11 @@ export async function applicationFetch(resource, options = {}) {
     ...mergedOptions, method: 'POST', headers, credentials: mergedOptions.credentials || 'include',
     body: JSON.stringify({ query: `${method === 'GET' ? 'query' : 'mutation'} ApplicationRequest($input: ApplicationInput) { result: ${selected.field}(input: $input) { status body headers } }`, variables: { input } })
   });
-  const result = await response.json();
+  const result = await response.json().catch(() => ({}));
   if (result.errors?.length) throw new Error(result.errors[0].message || 'GraphQL request failed');
-  if (!response.ok || !result.data?.result) throw new Error('GraphQL API is unavailable.');
+  if (!response.ok || !result.data?.result) {
+    throw new Error(result?.error || result?.message || 'GraphQL API is unavailable.');
+  }
   const payload = result.data.result;
   const responseHeaders = new Headers(payload.headers || {});
   responseHeaders.set('Content-Type', 'application/json');

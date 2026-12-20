@@ -1106,8 +1106,14 @@ export async function renderNewsCardWithInfo(
       ctx.scale(scale, scale);
       drawCardScene(ctx, input, photo, logo, qrImg, scale);
 
-      const dataUrl = canvas.toDataURL('image/png');
-      if (dataUrl && dataUrl.startsWith('data:image/png;base64,') && dataUrl.length > 2000) {
+      let dataUrl = canvas.toDataURL('image/png');
+      if (input.purpose === 'facebook' && dataUrl.length > 2_500_000) {
+        const jpegUrl = canvas.toDataURL('image/jpeg', 0.92);
+        if (jpegUrl && jpegUrl.startsWith('data:image/jpeg;base64,')) {
+          dataUrl = jpegUrl;
+        }
+      }
+      if (dataUrl && /^data:image\/(png|jpeg);base64,/i.test(dataUrl) && dataUrl.length > 2000) {
         // Release canvas memory promptly
         canvas.width = 0;
         canvas.height = 0;

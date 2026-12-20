@@ -209,6 +209,23 @@ export async function testFacebookConnectionApi(): Promise<{ ok: boolean; pageId
   return apiJson('/api/news/facebook/test', { method: 'POST' });
 }
 
+function dataUrlToBinaryFile(dataUrl: string, baseName: string): File | null {
+  const match = /^data:([a-z0-9.+\-/]+);base64,(.+)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+  const mimeType = match[1].toLowerCase();
+  const ext = mimeType.includes('jpeg') || mimeType.includes('jpg')
+    ? 'jpg'
+    : mimeType.includes('webp')
+      ? 'webp'
+      : 'png';
+  const binary = atob(match[2]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new File([bytes], `${baseName}.${ext}`, { type: mimeType });
+}
+
 export async function publishFacebookCardApi(payload: Record<string, unknown>): Promise<{
   ok: boolean;
   fbPostId?: string;
@@ -219,9 +236,31 @@ export async function publishFacebookCardApi(payload: Record<string, unknown>): 
   entry?: AutoPostLogEntry;
   article?: Article;
 }> {
+  const outboundPayload: Record<string, unknown> = { ...payload };
+  const rawCardDataUrl =
+    typeof outboundPayload.cardImageDataUrl === 'string' ? outboundPayload.cardImageDataUrl : '';
+  if (rawCardDataUrl.startsWith('data:')) {
+    const file = dataUrlToBinaryFile(
+      rawCardDataUrl,
+      `social-card-${String(outboundPayload.articleId || 'dispatch').replace(/[^a-z0-9_-]+/gi, '-')}`,
+    );
+    if (file) {
+      const asset = await uploadNewsAssetApi({
+        folder: 'media',
+        file,
+        name: file.name,
+        section: String(outboundPayload.section || 'social'),
+        articleId: String(outboundPayload.articleId || ''),
+        source: 'social_card',
+      });
+      delete outboundPayload.cardImageDataUrl;
+      outboundPayload.cardStorageRelPath = asset.storageRelPath;
+      outboundPayload.cardImageUrl = asset.url;
+    }
+  }
   return apiJson('/api/news/facebook/publish', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify(outboundPayload),
   });
 }
 
@@ -254,6 +293,7 @@ export async function uploadNewsAssetApi({
         'X-Upload-Section': section,
         'X-Upload-Article-Id': articleId,
         'X-Upload-Owner-Scope': ownerScope,
+        'X-Upload-Source': source,
       }),
       body: file,
     });

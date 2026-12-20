@@ -575,6 +575,52 @@ test('Facebook Graph API integration sends appsecret_proof, multipart card uploa
     assert.equal(cfgAfter.logs.length, 1);
     assert.equal(cfgAfter.logs[0].status, 'published');
     assert.equal(cfgAfter.logs[0].cardTemplate, 'editorial-gold');
+
+    // Also test pre-uploaded binary card via /uploads-raw/media -> /api/graphql publish (avoids JSON payload bloat)
+    const rawRes = await fetch(`${baseUrl}/api/news/uploads-raw/media`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'image/png',
+        'X-Upload-Name': 'fb-preupload.png',
+        'X-Upload-Section': 'World',
+        'X-Upload-Source': 'social_card'
+      },
+      body: Buffer.from(PNG_1X1_BASE64, 'base64')
+    });
+    assert.equal(rawRes.status, 201);
+    const rawJson = await rawRes.json();
+    assert.equal(rawJson.asset.source, 'social_card');
+    assert.ok(rawJson.asset.storageRelPath.startsWith('media/'));
+
+    const opsJson = await (await fetch(`${baseUrl}/api/graphql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: '{ applicationOperations { field method path } }' })
+    })).json();
+    const fbPublishOp = opsJson.data.applicationOperations.find((o) => o.path === '/api/news/facebook/publish');
+    assert.ok(fbPublishOp);
+
+    const gqlPubRes = await fetch(`${baseUrl}/api/graphql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: `mutation ($input: ApplicationInput) { ${fbPublishOp.field}(input: $input) { status body } }`,
+        variables: {
+          input: {
+            body: {
+              headline: 'GraphQL Preuploaded Card Story',
+              section: 'World',
+              articleUrl: 'https://dailybulletin.site/article/preuploaded-card',
+              cardTemplate: 'editorial-gold',
+              cardStorageRelPath: rawJson.asset.storageRelPath
+            }
+          }
+        }
+      })
+    });
+    const gqlPubJson = await gqlPubRes.json();
+    assert.equal(gqlPubJson.data[fbPublishOp.field].status, 200);
+    assert.equal(gqlPubJson.data[fbPublishOp.field].body.ok, true);
   } finally {
     globalThis.fetch = originalFetch;
     setNewsRouteAuthForTest(null);

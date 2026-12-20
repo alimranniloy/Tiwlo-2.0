@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import express from 'express';
 import {
   createNewsId,
@@ -1447,7 +1448,7 @@ router.post(
         name: String(req.headers['x-upload-name'] || 'asset'),
         buffer: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0),
         mimeType: String(req.headers['content-type'] || ''),
-        source: 'uploaded'
+        source: String(req.headers['x-upload-source'] || 'uploaded')
       });
       res.status(201).json({ asset: stored, url: stored.url });
     } catch (err) {
@@ -1594,7 +1595,18 @@ router.post('/facebook/publish', ensureAdminMiddleware, async (req, res) => {
     return res.status(400).json({ error: 'Facebook Page ID and Page Access Token must be configured first.' });
   }
 
-  const { articleId, headline, deck, section, cardImageDataUrl, articleUrl, cardTemplate, caption, date } = req.body || {};
+  const {
+    articleId,
+    headline,
+    deck,
+    section,
+    cardImageDataUrl,
+    cardStorageRelPath,
+    articleUrl,
+    cardTemplate,
+    caption,
+    date
+  } = req.body || {};
   const settings = await getNewsSiteSettings();
   const fallbackSlug = slugifyText(headline, '');
   const targetUrl =
@@ -1627,8 +1639,18 @@ router.post('/facebook/publish', ensureAdminMiddleware, async (req, res) => {
     const pageToken = resolved.pageToken;
     const proof = resolved.pageProof;
 
+    const rawRelPath = String(cardStorageRelPath || '').trim().replace(/^media\//i, '');
     const rawDataUrl = String(cardImageDataUrl || '').trim();
-    if (rawDataUrl.startsWith('data:')) {
+    if (rawRelPath) {
+      const diskAsset = resolveNewsUploadDiskPath('media', rawRelPath);
+      if (!diskAsset) {
+        return res.status(400).json({ error: 'Uploaded Facebook card image could not be found on server.' });
+      }
+      cardBuffer = fs.readFileSync(diskAsset.fullPath);
+      cardMime = diskAsset.mimeType;
+      cardExt = cardMime.includes('jpeg') || cardMime.includes('jpg') ? 'jpg' : cardMime.includes('webp') ? 'webp' : 'png';
+      publishedCardUrl = `https://${settings.siteDomain}/api/news/uploads/media/${rawRelPath}`;
+    } else if (rawDataUrl.startsWith('data:')) {
       const match = /^data:([a-z0-9.+\-\/]+);base64,(.+)$/i.exec(rawDataUrl);
       if (match) {
         cardMime = match[1].toLowerCase();
