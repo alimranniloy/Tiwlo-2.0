@@ -12,6 +12,7 @@ const EMPTY = { name: '@', type: 'TXT', content: '', ttl: 300, priority: 10 };
 export default function AdminDnsView({ showToast }) {
   const [records, setRecords] = useState([]);
   const [zone, setZone] = useState('');
+  const [autoHostedZones, setAutoHostedZones] = useState([]);
   const [form, setForm] = useState(EMPTY);
   const [editing, setEditing] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -37,6 +38,7 @@ export default function AdminDnsView({ showToast }) {
         if (!active) return;
         setRecords(result.records || []);
         setZone(result.zone || '');
+        setAutoHostedZones(Array.isArray(result.autoHostedZones) ? result.autoHostedZones : []);
         setError('');
       } catch (loadError) {
         if (!active) return;
@@ -132,8 +134,25 @@ export default function AdminDnsView({ showToast }) {
         </div>
 
         <p className="mt-4 rounded-xl border border-neutral-200/80 bg-neutral-50/70 px-3.5 py-2.5 text-xs text-neutral-600 dark:border-neutral-800 dark:bg-neutral-900/50 dark:text-neutral-300">
-          These records are served by Tiwlo DNS. Public resolvers will use them only after the domain delegates to Tiwlo nameservers; Cloudflare remains authoritative while its nameservers are active.
+          These records are served by Tiwlo Authoritative DNS (`dns1.tiwlo.com`, `dns2.tiwlo.com`). Core nameserver records are permanently locked and auto-healed so they can never be deleted.
         </p>
+
+        {autoHostedZones.length > 0 && (
+          <div className="mt-3 rounded-xl border border-[#1ED760]/30 bg-[#1ED760]/10 px-4 py-3 text-xs text-neutral-800 dark:text-neutral-100">
+            <div className="font-semibold text-emerald-800 dark:text-[#1ED760]">
+              Automatic Newsroom Authoritative DNS Active
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-neutral-700 dark:text-neutral-300">
+              {autoHostedZones.map((az) => (
+                <span key={az.domain}>
+                  <strong className="font-mono">{az.domain}</strong> (and <code className="font-mono">www.{az.domain}</code>) →{' '}
+                  <code className="font-mono">{az.targetIp || 'Server Edge IP'}</code> via{' '}
+                  <code className="font-mono">{az.nameservers?.join(', ')}</code>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
       </header>
 
       {error && (
@@ -297,22 +316,29 @@ export default function AdminDnsView({ showToast }) {
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        title={record.isSystem ? 'Critical system DNS records cannot be deleted' : 'Delete'}
-                        disabled={record.isSystem || !record.enabled || saving}
-                        onClick={() =>
-                          mutate(
-                            `/admin/dns/records/${encodeURIComponent(record.id)}`,
-                            'DELETE',
-                            null,
-                            'DNS record disabled.'
-                          )
-                        }
-                        className="rounded-lg border border-neutral-200/80 p-1.5 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-800 dark:hover:bg-rose-950/30"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      {!(
+                        ['ns:primary', 'ns:secondary', 'dns1:a', 'dns1:aaaa', 'dns2:a', 'dns2:aaaa'].includes(record.systemKey) ||
+                        ['dns1', 'dns2'].includes(String(record.name || '').toLowerCase()) ||
+                        String(record.content || '').toLowerCase().includes('dns1.') ||
+                        String(record.content || '').toLowerCase().includes('dns2.')
+                      ) && (
+                        <button
+                          type="button"
+                          title={record.isSystem ? 'Critical system DNS records cannot be deleted' : 'Delete'}
+                          disabled={record.isSystem || !record.enabled || saving}
+                          onClick={() =>
+                            mutate(
+                              `/admin/dns/records/${encodeURIComponent(record.id)}`,
+                              'DELETE',
+                              null,
+                              'DNS record disabled.'
+                            )
+                          }
+                          className="rounded-lg border border-neutral-200/80 p-1.5 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-800 dark:hover:bg-rose-950/30"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>

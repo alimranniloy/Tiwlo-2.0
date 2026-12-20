@@ -165,6 +165,40 @@ export async function ensurePlatformDnsSchema(database) {
        AND NOT ((zone || ':' || system_key) = ANY($2::text[]))`,
     [PLATFORM_CONFIG.primaryDomain, [...activeAddressKeys]]
   ).catch(() => {});
+
+  // Database-level protection: critical nameserver records (ns:primary, ns:secondary / dns1 & dns2)
+  // can NEVER be deleted, disabled, or repointed even via raw SQL queries.
+  await database.query(`
+    CREATE OR REPLACE FUNCTION prevent_critical_platform_ns_mutation()
+    RETURNS trigger AS $$
+    BEGIN
+      IF OLD.system_key IN ('ns:primary', 'ns:secondary') THEN
+        IF TG_OP = 'DELETE' THEN
+          RAISE EXCEPTION 'Protected nameserver record (%) cannot be deleted.', OLD.content;
+        END IF;
+        IF NEW.enabled IS DISTINCT FROM TRUE
+          OR NEW.is_system IS DISTINCT FROM TRUE
+          OR NEW.name IS DISTINCT FROM OLD.name
+          OR NEW.type IS DISTINCT FROM OLD.type
+          OR NEW.content IS DISTINCT FROM OLD.content THEN
+          RAISE EXCEPTION 'Protected nameserver record (%) cannot be disabled or altered.', OLD.content;
+        END IF;
+      END IF;
+      IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+      END IF;
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+
+    DROP TRIGGER IF EXISTS trg_protect_critical_platform_ns ON system_platform_dns_records;
+    CREATE TRIGGER trg_protect_critical_platform_ns
+      BEFORE UPDATE OR DELETE ON system_platform_dns_records
+      FOR EACH ROW
+      EXECUTE FUNCTION prevent_critical_platform_ns_mutation();
+  `).catch((err) => {
+    console.warn('[PlatformDNS] Could not attach NS immutability trigger:', err?.message || err);
+  });
 }
 
 /**

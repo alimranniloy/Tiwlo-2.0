@@ -22,6 +22,8 @@ import { isIPv4, isIPv6 } from 'node:net';
 import { fileURLToPath } from 'url';
 import { PLATFORM_CONFIG, getSubdomain } from '../config/platformConfig.js';
 import { isPgActive, queryPg, testPgConnection } from '../db/postgres.js';
+import { restoreMissingCriticalPlatformDnsRecords } from './platformDnsRecords.js';
+import { initNewsSchema, resolveNewsHostAsync } from '../news/newsDb.js';
 import { safeGuardEngine } from '../safeguard/safeGuardEngine.js';
 
 const { Packet } = dns2;
@@ -281,12 +283,34 @@ dnsRateLimitGcTimer.unref?.();
 // DYNAMIC DOMAIN RESOLVER LOGIC
 // ==========================================
 const authorityCache = new Map();
-async function findAuthoritativeZone(queryDomain, pg = { isPgActive, queryPg }) {
+async function findAuthoritativeZone(queryDomain, pg = { isPgActive, queryPg }, deps = {}) {
   const host = String(queryDomain || '').toLowerCase().replace(/\.$/, '');
   const platformDomain = DNS_CONFIG.MANAGED_DOMAINS
     .filter(domain => host === domain || host.endsWith(`.${domain}`))
     .sort((left, right) => right.length - left.length)[0];
   if (platformDomain) return { domain: platformDomain, platform: true };
+
+  // Dynamic News Platform Zone (automatically resolves configured domain in PostgreSQL `news` DB, default dailybulletin.site)
+  const resolveNews = deps.resolveNewsHost || (pg.isPgActive() ? resolveNewsHostAsync : null);
+  if (resolveNews) {
+    try {
+      const newsMatch = await resolveNews(host);
+      if (newsMatch?.canonicalDomain) {
+        return {
+          domain: newsMatch.canonicalDomain,
+          platform: false,
+          newsZone: true,
+          dropletDomainId: null,
+          verified: true,
+          active: true,
+          verificationToken: null
+        };
+      }
+    } catch {
+      // Non-fatal fallback to custom domains lookup
+    }
+  }
+
   if (!pg.isPgActive()) return null;
 
   const cached = authorityCache.get(host);
@@ -380,7 +404,7 @@ export async function handleDnsRequest(request, send, rinfo, deps = {}) {
     const queryType = question.type;
 
     // 2. Authoritative check
-    const authorityZone = await findAuthoritativeZone(queryDomain, pg);
+    const authorityZone = await findAuthoritativeZone(queryDomain, pg, deps);
     if (!authorityZone) {
       const sgEngine = deps.safeguardEngine || (safeGuardEngine.started ? safeGuardEngine : null);
       const port53Enabled = sgEngine && sgEngine.settings?.resolverPort53Mode !== 'disabled';
@@ -579,16 +603,32 @@ export async function handleDnsRequest(request, send, rinfo, deps = {}) {
             else if (record.type === 'TXT' && queryType === Packet.TYPE.TXT) response.answers.push({ name, type: Packet.TYPE.TXT, class: Packet.CLASS.IN, ttl: record.ttl, data: record.content.match(/.{1,240}/g) || [''] });
           }
           if (queryType === Packet.TYPE.NS) {
-            for (const record of records.filter((item) => item.enabled && item.type === 'NS')) {
-              const target = record.content.toLowerCase().replace(/\.$/, '');
-              if (target === DNS_CONFIG.NS1) {
-                addARecord(response, record.content, DNS_CONFIG.PUBLIC_DNS_IP);
-                addAaaaRecord(response, record.content, DNS_CONFIG.PUBLIC_DNS_IPV6);
-              } else if (target === DNS_CONFIG.NS2) {
-                addARecord(response, record.content, DNS_CONFIG.PUBLIC_DNS_IP);
-                addAaaaRecord(response, record.content, DNS_CONFIG.PUBLIC_DNS_IPV6);
+            const existingNs = new Set(
+              response.answers
+                .filter((a) => a.type === Packet.TYPE.NS)
+                .map((a) => normalizeDnsHost(a.ns))
+            );
+            for (const requiredNs of [DNS_CONFIG.NS1, DNS_CONFIG.NS2]) {
+              if (!existingNs.has(requiredNs)) {
+                response.answers.push({
+                  name: question.name,
+                  type: Packet.TYPE.NS,
+                  class: Packet.CLASS.IN,
+                  ttl: DNS_CONFIG.NS_TTL,
+                  ns: requiredNs
+                });
               }
+              addARecord(response, requiredNs, DNS_CONFIG.PUBLIC_DNS_IP);
+              addAaaaRecord(response, requiredNs, DNS_CONFIG.PUBLIC_DNS_IPV6);
             }
+          }
+          if (
+            (queryDomain === DNS_CONFIG.NS1 || queryDomain === DNS_CONFIG.NS2) &&
+            (queryType === Packet.TYPE.A || queryType === Packet.TYPE.AAAA) &&
+            response.answers.length === 0
+          ) {
+            if (queryType === Packet.TYPE.A) addARecord(response, question.name, DNS_CONFIG.PUBLIC_DNS_IP);
+            else addAaaaRecord(response, question.name, DNS_CONFIG.PUBLIC_DNS_IPV6);
           }
           return send(response);
         }
@@ -1024,6 +1064,15 @@ export async function startDnsServer() {
     pgConnected = await testPgConnection();
   } catch (error) {
     console.warn('[DNS] PostgreSQL unavailable; user DNS records will be skipped:', error.message);
+  }
+
+  if (pgConnected) {
+    await restoreMissingCriticalPlatformDnsRecords({ query: queryPg }).catch(() => {});
+    await initNewsSchema().catch(() => {});
+    const dnsHealTimer = setInterval(() => {
+      restoreMissingCriticalPlatformDnsRecords({ query: queryPg }).catch(() => {});
+    }, 60 * 1000);
+    dnsHealTimer.unref?.();
   }
 
   try {

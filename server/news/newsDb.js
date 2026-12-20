@@ -164,7 +164,7 @@ function mapSiteSettingsRow(row) {
 
 export async function refreshNewsHostCache(force = false) {
   if (testQueryExecutor) return cachedSiteSettings;
-  if (!force && Date.now() - lastDomainRefreshAt < 10_000) {
+  if (!force && Date.now() - lastDomainRefreshAt < 2_000) {
     return cachedSiteSettings;
   }
   try {
@@ -474,7 +474,10 @@ export function resolveNewsHost(hostname) {
   if (!host) return null;
 
   const configuredDomain = normalizeNewsDomainInput(cachedSiteSettings.siteDomain || DEFAULT_NEWS_DOMAIN);
-  if (configuredDomain && (host === configuredDomain || host === `www.${configuredDomain}`)) {
+  if (
+    configuredDomain &&
+    (host === configuredDomain || host.endsWith(`.${configuredDomain}`))
+  ) {
     return {
       domain: host,
       canonicalDomain: configuredDomain,
@@ -485,8 +488,8 @@ export function resolveNewsHost(hostname) {
   return null;
 }
 
-export async function resolveNewsHostAsync(hostname) {
-  await refreshNewsHostCache(false);
+export async function resolveNewsHostAsync(hostname, { forceRefresh = false } = {}) {
+  await refreshNewsHostCache(forceRefresh);
   return resolveNewsHost(hostname);
 }
 

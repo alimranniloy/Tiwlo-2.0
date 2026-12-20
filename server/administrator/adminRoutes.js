@@ -879,9 +879,12 @@ function validateDnsRecord(input = {}) {
 function isProtectedPlatformDnsCollision(record) {
   const cleanName = String(record?.name || '').trim().toLowerCase();
   const cleanType = String(record?.type || '').trim().toUpperCase();
-  const cleanContent = String(record?.content || '').trim();
+  const cleanContent = String(record?.content || '').trim().toLowerCase().replace(/\.$/, '');
   const safeLabel = String(PLATFORM_CONFIG.safeSubdomain || 'safe').trim().toLowerCase();
+  const ns1Host = `${String(PLATFORM_CONFIG.dns1Subdomain || 'dns1').toLowerCase()}.${String(PLATFORM_CONFIG.primaryDomain || 'tiwlo.com').toLowerCase()}`;
+  const ns2Host = `${String(PLATFORM_CONFIG.dns2Subdomain || 'dns2').toLowerCase()}.${String(PLATFORM_CONFIG.primaryDomain || 'tiwlo.com').toLowerCase()}`;
   const reservedHosts = new Set(['dns1', 'dns2', 'mail', 'auth', 'api', 'www', 'pick', 'tpanel', 'drive', 'safe', safeLabel, '*']);
+  if (cleanContent === ns1Host || cleanContent === ns2Host) return true;
   if (cleanName === '_dmarc' && cleanType === 'TXT') return true;
   if (cleanName.endsWith('._domainkey') && cleanType === 'TXT') return true;
   if (reservedHosts.has(cleanName) && ['A', 'AAAA', 'CNAME', 'NS', 'MX'].includes(cleanType)) return true;
@@ -890,6 +893,19 @@ function isProtectedPlatformDnsCollision(record) {
     return true;
   }
   return false;
+}
+
+function isPermanentProtectedNameserverRow(row) {
+  if (!row) return false;
+  if (['ns:primary', 'ns:secondary', 'dns1:a', 'dns1:aaaa', 'dns2:a', 'dns2:aaaa'].includes(row.system_key)) {
+    return true;
+  }
+  const cleanName = String(row.name || '').trim().toLowerCase();
+  const cleanContent = String(row.content || '').trim().toLowerCase().replace(/\.$/, '');
+  const primary = String(PLATFORM_CONFIG.primaryDomain || 'tiwlo.com').toLowerCase();
+  const ns1 = `${String(PLATFORM_CONFIG.dns1Subdomain || 'dns1').toLowerCase()}.${primary}`;
+  const ns2 = `${String(PLATFORM_CONFIG.dns2Subdomain || 'dns2').toLowerCase()}.${primary}`;
+  return cleanName === 'dns1' || cleanName === 'dns2' || cleanContent === ns1 || cleanContent === ns2;
 }
 
 router.get('/dns/records', requireAdmin, requirePermission('manage_dns_domains'), async (_req, res) => {
@@ -902,7 +918,26 @@ router.get('/dns/records', requireAdmin, requirePermission('manage_dns_domains')
        FROM system_platform_dns_records WHERE zone = $1 ORDER BY is_system DESC, name, type, priority NULLS FIRST, content`,
       [zone]
     );
-    return res.json({ success: true, zone, records: rows, defaults: getDefaultPlatformDnsRecords() });
+    const { getNewsSiteSettings } = await import('../news/newsDb.js');
+    const newsSettings = await getNewsSiteSettings().catch(() => null);
+    return res.json({
+      success: true,
+      zone,
+      records: rows,
+      defaults: getDefaultPlatformDnsRecords(),
+      autoHostedZones: newsSettings?.siteDomain
+        ? [{
+            domain: newsSettings.siteDomain,
+            service: 'Newsroom Portal',
+            siteName: newsSettings.siteName,
+            nameservers: [
+              `${PLATFORM_CONFIG.dns1Subdomain}.${zone}`,
+              `${PLATFORM_CONFIG.dns2Subdomain}.${zone}`
+            ],
+            targetIp: PLATFORM_CONFIG.serverIpv4 || ''
+          }]
+        : []
+    });
   } catch (error) {
     console.error('[Admin DNS] Could not load records:', error.message);
     return res.status(503).json({ error: 'Could not load DNS records.' });
@@ -937,12 +972,12 @@ router.put('/dns/records/:id', requireAdmin, requirePermission('manage_dns_domai
   try {
     const zone = PLATFORM_CONFIG.primaryDomain;
     const { rows: existingRows } = await queryPg(
-      'SELECT id, is_system FROM system_platform_dns_records WHERE id = $1 AND zone = $2 LIMIT 1',
+      'SELECT id, name, content, system_key, is_system FROM system_platform_dns_records WHERE id = $1 AND zone = $2 LIMIT 1',
       [req.params.id, zone]
     );
     if (!existingRows[0]) return res.status(404).json({ error: 'DNS record not found.' });
-    if (existingRows[0].is_system) {
-      return res.status(403).json({ error: 'Critical system DNS records (Google Verification, NS, MX, SPF, DMARC) are locked and auto-protected.' });
+    if (existingRows[0].is_system || isPermanentProtectedNameserverRow(existingRows[0])) {
+      return res.status(403).json({ error: 'Critical system & nameserver DNS records (dns1.tiwlo.com, dns2.tiwlo.com, NS, MX, SPF, DMARC) are permanently locked.' });
     }
     const record = validateDnsRecord(req.body);
     if (isProtectedPlatformDnsCollision(record)) {
@@ -969,12 +1004,12 @@ router.delete('/dns/records/:id', requireAdmin, requirePermission('manage_dns_do
   try {
     const zone = PLATFORM_CONFIG.primaryDomain;
     const { rows: existingRows } = await queryPg(
-      'SELECT id, is_system FROM system_platform_dns_records WHERE id = $1 AND zone = $2 LIMIT 1',
+      'SELECT id, name, content, system_key, is_system FROM system_platform_dns_records WHERE id = $1 AND zone = $2 LIMIT 1',
       [req.params.id, zone]
     );
     if (!existingRows[0]) return res.status(404).json({ error: 'DNS record not found.' });
-    if (existingRows[0].is_system) {
-      return res.status(403).json({ error: 'Critical system DNS records (Google Verification, NS, MX, SPF, DMARC) are locked and cannot be deleted.' });
+    if (existingRows[0].is_system || isPermanentProtectedNameserverRow(existingRows[0])) {
+      return res.status(403).json({ error: 'Critical nameserver records (dns1.tiwlo.com, dns2.tiwlo.com) and system records are permanently locked and cannot be deleted.' });
     }
     const { rows } = await queryPg(
       `UPDATE system_platform_dns_records SET enabled=FALSE, updated_by=$1,

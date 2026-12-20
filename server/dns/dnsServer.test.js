@@ -369,3 +369,78 @@ test('handleDnsRequest delegates external queries to SafeGuard engine when enabl
   );
   assert.equal(refusedResp.header.rcode, Packet.RCODE.REFUSED);
 });
+
+test('authoritatively resolves active Newsroom domain (dailybulletin.site & dynamically switched domains) without manual DNS records', async () => {
+  const originalEdgeIpv4 = DNS_CONFIG.PUBLIC_EDGE_IP;
+  const originalDnsIpv4 = DNS_CONFIG.PUBLIC_DNS_IP;
+  DNS_CONFIG.PUBLIC_EDGE_IP = '45.127.246.130';
+  DNS_CONFIG.PUBLIC_DNS_IP = '45.127.246.130';
+
+  let activeNewsDomain = 'dailybulletin.site';
+  const resolveNewsHost = async (host) => {
+    if (host === activeNewsDomain || host.endsWith(`.${activeNewsDomain}`)) {
+      return { domain: host, canonicalDomain: activeNewsDomain, siteName: 'Daily Bulletin' };
+    }
+    return null;
+  };
+
+  const queryPg = async () => ({ rows: [] });
+  try {
+    let apexA = null;
+    await handleDnsRequest(
+      createQueryPacket('dailybulletin.site', Packet.TYPE.A, 5001),
+      (resp) => { apexA = resp; },
+      { address: '203.0.113.10' },
+      { queryPg, isPgActive: () => true, bypassRateLimit: true, resolveNewsHost }
+    );
+    assert.equal(apexA.header.aa, 1);
+    assert.equal(apexA.header.rcode, Packet.RCODE.NOERROR);
+    assert.equal(apexA.answers[0].address, '45.127.246.130');
+
+    let apexNs = null;
+    await handleDnsRequest(
+      createQueryPacket('dailybulletin.site', Packet.TYPE.NS, 5002),
+      (resp) => { apexNs = resp; },
+      { address: '203.0.113.10' },
+      { queryPg, isPgActive: () => true, bypassRateLimit: true, resolveNewsHost }
+    );
+    const nsHosts = apexNs.answers.filter((a) => a.type === Packet.TYPE.NS).map((a) => a.ns);
+    assert.deepEqual(nsHosts, [DNS_CONFIG.NS1, DNS_CONFIG.NS2]);
+
+    // Simulate admin switching website domain to another domain -> authoritative DNS follows automatically
+    activeNewsDomain = 'globalchronicle.org';
+    let switchedA = null;
+    await handleDnsRequest(
+      createQueryPacket('www.globalchronicle.org', Packet.TYPE.A, 5003),
+      (resp) => { switchedA = resp; },
+      { address: '203.0.113.10' },
+      { queryPg, isPgActive: () => true, bypassRateLimit: true, resolveNewsHost }
+    );
+    assert.equal(switchedA.header.aa, 1);
+    assert.equal(switchedA.header.rcode, Packet.RCODE.NOERROR);
+    assert.equal(switchedA.answers[0].address, '45.127.246.130');
+  } finally {
+    DNS_CONFIG.PUBLIC_EDGE_IP = originalEdgeIpv4;
+    DNS_CONFIG.PUBLIC_DNS_IP = originalDnsIpv4;
+  }
+});
+
+test('never drops dns1.tiwlo.com or dns2.tiwlo.com from authoritative NS answers even if DB lacks NS rows', async () => {
+  const originalDnsIpv4 = DNS_CONFIG.PUBLIC_DNS_IP;
+  DNS_CONFIG.PUBLIC_DNS_IP = '45.127.246.130';
+  const queryPg = async (sql, params = []) => {
+    // Return only an A record for '@' (simulating missing NS rows)
+    if (sql.includes('FROM system_platform_dns_records') && params[1] === '@') {
+      return { rows: [{ type: 'A', content: '45.127.246.130', ttl: 300, priority: null, enabled: true }] };
+    }
+    return { rows: [] };
+  };
+  try {
+    const resNs = await runQuery({ name: DNS_CONFIG.PRIMARY_DOMAIN, type: Packet.TYPE.NS, queryPg });
+    const nsNames = resNs.answers.filter((a) => a.type === Packet.TYPE.NS).map((a) => a.ns);
+    assert.ok(nsNames.includes(DNS_CONFIG.NS1));
+    assert.ok(nsNames.includes(DNS_CONFIG.NS2));
+  } finally {
+    DNS_CONFIG.PUBLIC_DNS_IP = originalDnsIpv4;
+  }
+});
