@@ -27,7 +27,8 @@ import {
 } from 'lucide-react';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { ArticleReader } from './components/ArticleReader';
-import { AuthPage } from './components/AuthPage';
+import CreateAccountView from '../views/CreateAccountView.jsx';
+import LoginView from '../views/LoginView.jsx';
 import { EditorialImage } from './components/EditorialImage';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
@@ -586,11 +587,14 @@ export default function NewsPortalApp({
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  const handleSignedIn = async (signedInUser: SignedInUser) => {
-    setViewer(signedInUser);
-    onTiwloUserChange?.(signedInUser as unknown as Record<string, unknown>);
+  const handleSignedIn = async (rawUser: SignedInUser | Record<string, unknown>) => {
+    const normalized = normalizeNewsUser(rawUser as Record<string, unknown>);
+    if (normalized) {
+      setViewer(normalized);
+      onTiwloUserChange?.(rawUser as Record<string, unknown>);
+    }
     await loadPortalData();
-    if (signedInUser.isAdmin) {
+    if (normalized?.isAdmin) {
       handleOpenDeskRoute('overview');
     } else {
       navigateHome();
@@ -687,22 +691,33 @@ export default function NewsPortalApp({
   );
 
   if (view === 'sign-in' || view === 'create-account' || (view === 'desk' && !viewer?.isAdmin)) {
-    const authMode = view === 'create-account' ? 'signup' : 'login';
-    return (
-      <div className="daily-bulletin-theme min-h-screen bg-white text-ink">
-        <AuthPage
-          siteName={settings.siteName}
-          initialMode={authMode}
-          onModeChange={(nextMode) => {
-            const nextV = nextMode === 'signup' ? 'create-account' : 'sign-in';
-            setView(nextV);
-            pushNewsRoute(nextMode === 'signup' ? '/create-account' : '/sign-in');
-          }}
-          onSignedIn={handleSignedIn}
-          onOpenReporterRegister={handleOpenReporterApplyRoute}
-          onCancel={() => navigateHome()}
-        />
-      </div>
+    const defaultReturnTo =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${buildNewsPath('/')}`
+        : `https://${settings.siteDomain}/`;
+    const portalContext = {
+      siteName: settings.siteName || 'Daily Bulletin',
+      siteDomain: settings.siteDomain,
+      defaultReturnTo,
+      onBack: () => navigateHome(),
+    };
+    return view === 'create-account' ? (
+      <CreateAccountView
+        portalContext={portalContext}
+        onNavigateToLogin={() => handleOpenAuthRoute('login')}
+        onRegisterSuccess={(userPayload: Record<string, unknown>) => {
+          handleSignedIn(userPayload);
+        }}
+      />
+    ) : (
+      <LoginView
+        portalContext={portalContext}
+        onLoginSuccess={(userPayload: Record<string, unknown>) => {
+          handleSignedIn(userPayload);
+        }}
+        onNavigateToRegister={() => handleOpenAuthRoute('signup')}
+        onAccountDisabled={() => navigateHome()}
+      />
     );
   }
 

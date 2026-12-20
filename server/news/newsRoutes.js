@@ -20,6 +20,7 @@ import {
 } from './newsMediaStorage.js';
 import { requireAdmin } from '../administrator/adminRoutes.js';
 import { isSuperAdminAccount } from '../administrator/identityRiskGraph.js';
+import { sendNewsBrandedEmail } from '../db/emailService.js';
 
 const router = express.Router();
 
@@ -986,8 +987,27 @@ router.post('/reporters/apply', async (req, res) => {
     ]
   );
 
+  const settings = await getNewsSiteSettings();
+  const createdReporter = mapReporterRow(rows[0], { includePii: true });
+  sendNewsBrandedEmail({
+    to: email,
+    subject: `${settings.siteName}: Press Accreditation Application Received (${pressId})`,
+    title: 'Correspondent Application Received',
+    mainMessage: `Hello ${name}, your Press ID application has been received by the ${settings.siteName} Editorial Desk and placed in our verification queue.`,
+    details: [
+      { label: 'Tracking Press ID', value: pressId },
+      { label: 'Applied Role', value: createdReporter.role },
+      { label: 'Assigned Beat', value: createdReporter.beat },
+      { label: 'Status', value: 'Pending Editorial Review' }
+    ],
+    securityTip: `You can verify your application reference anytime at https://${settings.siteDomain}/verify-id/${encodeURIComponent(pressId)}`,
+    settings,
+    type: 'news_reporter_apply',
+    metadata: { pressId, reporterId: createdReporter.id }
+  }).catch(() => {});
+
   res.status(201).json({
-    reporter: mapReporterRow(rows[0], { includePii: true }),
+    reporter: createdReporter,
     message: `Press credential application ${pressId} submitted for editorial review.`
   });
 });
@@ -1018,7 +1038,34 @@ router.patch('/reporters/:id', ensureAdminMiddleware, async (req, res) => {
     ]
   );
   if (!rows[0]) return res.status(404).json({ error: 'Reporter not found.' });
-  res.json({ reporter: mapReporterRow(rows[0], { includePii: true }) });
+  const updatedReporter = mapReporterRow(rows[0], { includePii: true });
+  if (nextStatus === 'approved' || nextStatus === 'suspended') {
+    const settings = await getNewsSiteSettings();
+    const isApproved = nextStatus === 'approved';
+    sendNewsBrandedEmail({
+      to: updatedReporter.email,
+      subject: isApproved
+        ? `${settings.siteName}: Press ID ${updatedReporter.pressId} Approved`
+        : `${settings.siteName}: Press Credential Status Update (${updatedReporter.pressId})`,
+      title: isApproved ? 'Press Accreditation Approved' : 'Press Credential Suspended',
+      mainMessage: isApproved
+        ? `Congratulations ${updatedReporter.name}, your Press Credential on ${settings.siteName} is now verified and active.`
+        : `Hello ${updatedReporter.name}, your Press Credential (${updatedReporter.pressId}) on ${settings.siteName} has been suspended by the Editorial Desk.`,
+      details: [
+        { label: 'Press ID', value: updatedReporter.pressId },
+        { label: 'Assigned Role', value: updatedReporter.role },
+        { label: 'Desk / Beat', value: updatedReporter.beat },
+        { label: 'Status', value: isApproved ? 'Verified & Active' : 'Suspended' }
+      ],
+      securityTip: isApproved
+        ? `Verify your active credential card at https://${settings.siteDomain}/verify-id/${encodeURIComponent(updatedReporter.pressId)}`
+        : `For inquiries, contact ${settings.contactEmail || `desk@${settings.siteDomain}`}.`,
+      settings,
+      type: isApproved ? 'news_reporter_approved' : 'news_reporter_suspended',
+      metadata: { pressId: updatedReporter.pressId, status: nextStatus }
+    }).catch(() => {});
+  }
+  res.json({ reporter: updatedReporter });
 });
 
 router.delete('/reporters/:id', ensureAdminMiddleware, async (req, res) => {
@@ -1132,6 +1179,26 @@ router.post('/subscribers', async (req, res) => {
      RETURNING *`,
     [createNewsId('sub'), email, JSON.stringify(editions), subscribedAt]
   );
+  const settings = await getNewsSiteSettings();
+  const editionListText = editions
+    .map((ed) => (ed === 'morning' ? 'Morning Bulletin' : ed === 'markets' ? 'Markets Briefing' : ed === 'weekend' ? 'Weekend Longreads' : ed))
+    .join(', ');
+  sendNewsBrandedEmail({
+    to: email,
+    subject: `Welcome to ${settings.siteName} Briefings`,
+    title: `Subscribed to ${settings.siteName}`,
+    mainMessage: `Thank you for subscribing to ${settings.siteName}. Your selected editorial dispatches will arrive directly from our newsroom.`,
+    details: [
+      { label: 'Subscriber', value: email },
+      { label: 'Selected Editions', value: editionListText },
+      { label: 'Publication', value: settings.siteDomain }
+    ],
+    securityTip: `Visit https://${settings.siteDomain}/subscribe anytime to update your edition preferences.`,
+    settings,
+    type: 'news_newsletter_subscribe',
+    metadata: { editions }
+  }).catch(() => {});
+
   res.status(201).json({
     subscriber: {
       id: rows[0].id,

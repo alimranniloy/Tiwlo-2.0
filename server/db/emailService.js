@@ -13,6 +13,7 @@
 import nodemailer from 'nodemailer';
 import { isIPv4 } from 'node:net';
 import { PLATFORM_CONFIG, getPlatformUrl, getSubdomain } from '../config/platformConfig.js';
+import { getCachedNewsSiteSettings, getNewsEmailBrandConfig, normalizeNewsDomainInput } from '../news/newsDb.js';
 import { listEmailDeliveries, recordEmailDelivery } from './securityPersistence.js';
 import { escapeEmailHtml, stripEmailHeaderCrlf } from '../email/baseTemplate.js';
 import {
@@ -306,20 +307,32 @@ export async function sendTiwloEmail({
   html,
   text,
   type = 'general',
-  metadata = {}
+  metadata = {},
+  brand = null
 }) {
   const config = getEmailConfig();
   const cleanTo = stripEmailHeaderCrlf(to, 254);
-  const cleanSubject = stripEmailHeaderCrlf(subject || 'Tiwlo Notification', 250);
-  const cleanFromEmail = stripEmailHeaderCrlf(fromEmail || config.senderEmail, 254).toLowerCase();
-  const cleanReplyTo = stripEmailHeaderCrlf(replyTo || config.replyTo, 254).toLowerCase();
+  const resolvedBrand = brand?.isNewsBrand ? brand : null;
+  const newsDomain = normalizeNewsDomainInput(
+    resolvedBrand?.siteDomain || getCachedNewsSiteSettings()?.siteDomain || ''
+  );
+  const defaultBrandFrom = resolvedBrand?.noreplyEmail || config.senderEmail;
+  const defaultBrandReplyTo = resolvedBrand?.contactEmail || resolvedBrand?.noreplyEmail || config.replyTo;
+  const defaultBrandName = resolvedBrand?.siteName || config.senderName;
+  const cleanSubject = stripEmailHeaderCrlf(subject || `${defaultBrandName} Notification`, 250);
+  const cleanFromEmail = stripEmailHeaderCrlf(fromEmail || defaultBrandFrom, 254).toLowerCase();
+  const cleanReplyTo = stripEmailHeaderCrlf(replyTo || defaultBrandReplyTo, 254).toLowerCase();
   const isUserMail = type === 'user_mail';
-  const domainSuffix = `@${PLATFORM_CONFIG.primaryDomain}`;
-  if (!cleanFromEmail.endsWith(domainSuffix) || !cleanReplyTo.endsWith(domainSuffix) ||
-      !/^[^\s@]+@[^\s@]+$/.test(cleanFromEmail) || !/^[^\s@]+@[^\s@]+$/.test(cleanReplyTo)) {
-    throw new TypeError('Email sender must be a valid address on the configured Tiwlo domain.');
+  const allowedDomains = [PLATFORM_CONFIG.primaryDomain, newsDomain]
+    .map((d) => String(d || '').trim().toLowerCase())
+    .filter(Boolean);
+  const isAllowedSender = (addr) =>
+    /^[^\s@]+@[^\s@]+$/.test(addr) &&
+    allowedDomains.some((dom) => addr.endsWith(`@${dom}`));
+  if (!isAllowedSender(cleanFromEmail) || !isAllowedSender(cleanReplyTo)) {
+    throw new TypeError('Email sender must be a valid address on the configured platform or publication domain.');
   }
-  const cleanFromName = stripEmailHeaderCrlf(fromName || config.senderName, 120).replace(/"/g, ' ');
+  const cleanFromName = stripEmailHeaderCrlf(fromName || defaultBrandName, 120).replace(/"/g, ' ');
 
   const mailOptions = {
     from: { name: cleanFromName, address: cleanFromEmail },
@@ -399,48 +412,133 @@ export async function sendTiwloEmail({
 /**
  * 1. Two-Step Verification (2FA) OTP Email
  */
-export async function sendTwoFactorOtpEmail({ to, name, code }) {
-  const html = renderTwoFactorEmail({ to, name, code });
+export async function sendTwoFactorOtpEmail({ to, name, code, brand = null }) {
+  const html = renderTwoFactorEmail({ to, name, code, brand });
+  const brandName = String(brand?.siteName || 'Tiwlo').trim() || 'Tiwlo';
 
   return sendTiwloEmail({
     to,
-    subject: `${code} is your Tiwlo 2-Step Verification code`,
+    subject: `${code} is your ${brandName} 2-Step Verification code`,
     html,
-    text: `Your Tiwlo 2-Step Verification code is: ${code}. Valid for 10 minutes.`,
+    text: `Your ${brandName} 2-Step Verification code is: ${code}. Valid for 10 minutes.`,
     type: 'login_2fa',
-    metadata: { otpCode: code, recipientName: name }
+    metadata: { otpCode: code, recipientName: name, brandDomain: brand?.siteDomain || null },
+    brand
   });
 }
 
 /**
  * 2. Signup Email Verification OTP
  */
-export async function sendSignupVerificationOtpEmail({ to, name, code }) {
-  const html = renderSignupVerificationEmail({ to, name, code });
+export async function sendSignupVerificationOtpEmail({ to, name, code, brand = null }) {
+  const html = renderSignupVerificationEmail({ to, name, code, brand });
+  const brandName = String(brand?.siteName || 'Tiwlo').trim() || 'Tiwlo';
 
   return sendTiwloEmail({
     to,
-    subject: `${code} is your Tiwlo verification code`,
+    subject: `${code} is your ${brandName} verification code`,
     html,
-    text: `Welcome to Tiwlo! Your email verification code is: ${code}. Valid for 15 minutes.`,
+    text: `Welcome to ${brandName}! Your email verification code is: ${code}. Valid for 15 minutes.`,
     type: 'signup_verify',
-    metadata: { otpCode: code, recipientName: name }
+    metadata: { otpCode: code, recipientName: name, brandDomain: brand?.siteDomain || null },
+    brand
   });
 }
 
 /**
  * 3. Password Reset OTP Email
  */
-export async function sendPasswordResetOtpEmail({ to, name, code }) {
-  const html = renderPasswordResetEmail({ to, name, code });
+export async function sendPasswordResetOtpEmail({ to, name, code, brand = null }) {
+  const html = renderPasswordResetEmail({ to, name, code, brand });
+  const brandName = String(brand?.siteName || 'Tiwlo').trim() || 'Tiwlo';
 
   return sendTiwloEmail({
     to,
-    subject: `${code} is your Tiwlo password recovery code`,
+    subject: `${code} is your ${brandName} password recovery code`,
     html,
-    text: `Your Tiwlo password reset code is: ${code}. Valid for 15 minutes.`,
+    text: `Your ${brandName} password reset code is: ${code}. Valid for 15 minutes.`,
     type: 'forgot_password',
-    metadata: { otpCode: code, recipientName: name }
+    metadata: { otpCode: code, recipientName: name, brandDomain: brand?.siteDomain || null },
+    brand
+  });
+}
+
+/**
+ * 3b. Branded Publication Dispatch / Reader Notification (Uses Tiwlo Base Card Template + Active News Domain)
+ */
+export async function sendNewsBrandedEmail({
+  to,
+  subject,
+  title,
+  mainMessage,
+  details = [],
+  securityTip = '',
+  settings = null,
+  type = 'news_dispatch',
+  metadata = {}
+}) {
+  const brand = getNewsEmailBrandConfig(settings || getCachedNewsSiteSettings());
+  const detailsHtml = Array.isArray(details) && details.length > 0
+    ? `
+      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #ffffff; border: 1px solid #dadce0; border-radius: 8px; margin: 20px 0;">
+        <tr>
+          <td style="padding: 16px 20px;">
+            <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="font-size: 13px; line-height: 22px;">
+              ${details.map((d) => `
+                <tr>
+                  <td style="padding: 3px 0; color: #70757a; width: 130px;">${escapeEmailHtml(d.label)}</td>
+                  <td style="padding: 3px 0; color: #202124; font-weight: 500;">${escapeEmailHtml(d.value)}</td>
+                </tr>
+              `).join('')}
+            </table>
+          </td>
+        </tr>
+      </table>`
+    : '';
+
+  const tipHtml = securityTip
+    ? `
+      <div style="margin-top: 20px; padding: 16px; background-color: #f8f9fa; border-radius: 8px; border: 1px solid #e8eaed;">
+        <p style="margin: 0; font-size: 12px; line-height: 18px; color: #5f6368;">
+          ${escapeEmailHtml(securityTip)}
+        </p>
+      </div>`
+    : '';
+
+  const contentHtml = `
+    <h1 style="margin: 0 0 16px 0; font-size: 22px; font-weight: 500; line-height: 28px; color: #202124; text-align: center;">
+      ${escapeEmailHtml(title || brand.siteName)}
+    </h1>
+    <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 22px; color: #3c4043; text-align: center;">
+      ${escapeEmailHtml(mainMessage || '')}
+    </p>
+    ${detailsHtml}
+    ${tipHtml}
+  `;
+
+  const html = renderBaseEmail({
+    title: title || subject || brand.siteName,
+    recipientEmail: to,
+    contentHtml,
+    preheader: mainMessage || subject || brand.siteName,
+    brand
+  });
+
+  const plainDetails = Array.isArray(details) && details.length > 0
+    ? `\n\n${details.map((d) => `${d.label}: ${d.value}`).join('\n')}`
+    : '';
+
+  return sendTiwloEmail({
+    to,
+    fromEmail: brand.contactEmail || brand.noreplyEmail,
+    fromName: brand.siteName,
+    replyTo: brand.contactEmail || brand.noreplyEmail,
+    subject: subject || title || brand.siteName,
+    html,
+    text: `${mainMessage || ''}${plainDetails}${securityTip ? `\n\n${securityTip}` : ''}`.trim(),
+    type,
+    metadata: { ...metadata, brandDomain: brand.siteDomain },
+    brand
   });
 }
 

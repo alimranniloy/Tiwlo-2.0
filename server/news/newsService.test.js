@@ -8,11 +8,14 @@ import http from 'node:http';
 import {
   DEFAULT_NEWS_DOMAIN,
   getNewsDatabaseUrl,
+  getNewsEmailBrandConfig,
   isValidNewsDomain,
   normalizeNewsDomainInput,
   resolveNewsHost,
-  setNewsDbTestExecutor
+  setNewsDbTestExecutor,
+  updateNewsSiteSettings
 } from './newsDb.js';
+import { renderBaseEmail } from '../email/baseTemplate.js';
 import {
   NEWS_UPLOAD_FOLDERS,
   resolveNewsUploadDiskPath,
@@ -528,5 +531,37 @@ test('Facebook Graph API integration sends appsecret_proof, multipart card uploa
     setNewsDbTestExecutor(null);
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('auto-converts publication contact email and email template branding when site domain switches', async () => {
+  const { executor } = createMemoryNewsExecutor();
+  setNewsDbTestExecutor(executor);
+  try {
+    const updated = await updateNewsSiteSettings({
+      siteDomain: 'globalchronicle.org',
+      siteName: 'Global Chronicle'
+    });
+    assert.equal(updated.siteDomain, 'globalchronicle.org');
+    assert.equal(updated.contactEmail, 'desk@globalchronicle.org');
+
+    const brand = getNewsEmailBrandConfig(updated);
+    assert.equal(brand.isNewsBrand, true);
+    assert.equal(brand.noreplyEmail, 'noreply@globalchronicle.org');
+    assert.equal(brand.contactEmail, 'desk@globalchronicle.org');
+    assert.equal(brand.siteUrl, 'https://globalchronicle.org');
+    assert.equal(brand.logoUrl, 'https://globalchronicle.org/daily-bulletin-logo.png');
+
+    const html = renderBaseEmail({
+      title: 'Verification Code',
+      greetingName: 'Reporter',
+      bodyHtml: '<p>Your verification code is <strong>123456</strong>.</p>',
+      brand
+    });
+    assert.ok(html.includes('Global Chronicle'));
+    assert.ok(html.includes('globalchronicle.org'));
+    assert.ok(html.includes('https://globalchronicle.org/daily-bulletin-logo.png'));
+  } finally {
+    setNewsDbTestExecutor(null);
   }
 });

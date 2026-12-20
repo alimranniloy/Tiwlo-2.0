@@ -45,6 +45,7 @@ import {
   deleteNewsCategory,
   deleteNewsCommentApi,
   deleteNewsMediaApi,
+  fetchReportersAdminApi,
   getFacebookConfigApi,
   publishFacebookCardApi,
   saveReaderPollApi,
@@ -163,6 +164,7 @@ export function AdminDashboard({
   // Media upload state
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [refreshingReporters, setRefreshingReporters] = useState(false);
 
   // Local draft editors for Poll & Settings before persisting to PostgreSQL
   const [draftPoll, setDraftPoll] = useState<PollData>(
@@ -178,6 +180,32 @@ export function AdminDashboard({
   useEffect(() => {
     if (poll) setDraftPoll({ ...poll, active: poll.active ?? true });
   }, [poll]);
+
+  const refreshReportersLive = async () => {
+    setRefreshingReporters(true);
+    try {
+      const res = await fetchReportersAdminApi();
+      if (Array.isArray(res?.reporters)) {
+        onReportersChange(res.reporters);
+      }
+    } catch {
+      // Non-fatal fallback to existing list
+    } finally {
+      setRefreshingReporters(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activePage === 'overview' || activePage === 'reporters') {
+      fetchReportersAdminApi()
+        .then((res) => {
+          if (Array.isArray(res?.reporters)) {
+            onReportersChange(res.reporters);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [activePage, onReportersChange]);
 
   useEffect(() => {
     if (initialFbConfig) {
@@ -577,14 +605,25 @@ export function AdminDashboard({
                     key={item.id}
                     type="button"
                     onClick={() => navigate(item.id)}
-                    className={`flex w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-sm font-medium ${
+                    className={`flex w-full cursor-pointer items-center justify-between px-3 py-2.5 text-sm font-medium ${
                       activePage === item.id
                         ? 'bg-bulletin text-white'
                         : 'text-ink-secondary hover:bg-bulletin-tint'
                     }`}
                   >
-                    <Icon className="h-4 w-4" />
-                    <span>{item.label}</span>
+                    <span className="flex items-center gap-3">
+                      <Icon className="h-4 w-4" />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.id === 'reporters' && pendingReportersCount > 0 && (
+                      <span
+                        className={`text-[11px] font-bold tabular-nums ${
+                          activePage === item.id ? 'text-white' : 'text-bulletin'
+                        }`}
+                      >
+                        {pendingReportersCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -662,6 +701,29 @@ export function AdminDashboard({
                   Newsroom Dashboard
                 </h1>
               </div>
+
+              {pendingReportersCount > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-4 border border-bulletin-rule bg-bulletin-tint px-5 py-4">
+                  <div className="flex items-center gap-3">
+                    <BadgeCheck className="h-5 w-5 shrink-0 text-bulletin" />
+                    <div>
+                      <div className="text-sm font-bold text-ink">
+                        {pendingReportersCount} Pending Journalist Application{pendingReportersCount === 1 ? '' : 's'}
+                      </div>
+                      <p className="text-xs text-ink-secondary">
+                        Review submitted Press ID KYC documents and approve credentials.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate('reporters')}
+                    className="cursor-pointer bg-bulletin px-4 py-2 text-xs font-semibold text-white hover:bg-bulletin-dark"
+                  >
+                    Review Pending IDs →
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                 <div className="border border-rule bg-white p-5">
@@ -1082,6 +1144,8 @@ export function AdminDashboard({
             <ReportersAdminPage
               reporters={reporters}
               onReportersChange={onReportersChange}
+              onRefresh={refreshReportersLive}
+              refreshing={refreshingReporters}
             />
           )}
 

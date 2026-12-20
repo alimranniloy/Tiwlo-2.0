@@ -6,17 +6,25 @@ const highlights = [
   'One account for your Tiwlo workspace',
 ];
 
-export default function AuthBrandPanel({ title, description, children }) {
+export default function AuthBrandPanel({
+  title,
+  description,
+  badgeText = 'One Tiwlo Account',
+  logoSrc = '/tiwlo-dark-bg-logo.png',
+  logoAlt = 'Tiwlo',
+  highlightsList = highlights,
+  children,
+}) {
   return (
     <aside className="auth-v3-brand-panel relative hidden flex-col justify-between overflow-hidden bg-[#121212] p-8 text-white lg:flex lg:p-12">
       <img
-        src="/tiwlo-dark-bg-logo.png"
-        alt="Tiwlo"
+        src={logoSrc}
+        alt={logoAlt}
         className="relative z-10 h-9 w-fit max-w-[180px] object-contain"
       />
       <div className="relative z-10 my-10 max-w-md">
         <p className="text-sm font-semibold uppercase tracking-widest text-[#1ed760]">
-          One Tiwlo Account
+          {badgeText}
         </p>
         <h2 className="mt-4 text-balance text-4xl font-bold leading-[1.05] tracking-tight xl:text-5xl">
           {title}
@@ -25,7 +33,7 @@ export default function AuthBrandPanel({ title, description, children }) {
           {description}
         </p>
         <ul className="mt-8 flex flex-col gap-4">
-          {highlights.map((item) => (
+          {highlightsList.map((item) => (
             <li key={item} className="flex items-center gap-3 text-sm text-white/80">
               <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-[#1ed760] text-[#121212]">
                 <Check className="size-3.5" strokeWidth={3} aria-hidden="true" />

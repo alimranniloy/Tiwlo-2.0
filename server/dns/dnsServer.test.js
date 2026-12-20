@@ -419,6 +419,35 @@ test('authoritatively resolves active Newsroom domain (dailybulletin.site & dyna
     assert.equal(switchedA.header.aa, 1);
     assert.equal(switchedA.header.rcode, Packet.RCODE.NOERROR);
     assert.equal(switchedA.answers[0].address, '45.127.246.130');
+
+    // Verify MX, SPF, and DMARC TXT records track the dynamically switched domain automatically
+    let switchedMx = null;
+    await handleDnsRequest(
+      createQueryPacket('globalchronicle.org', Packet.TYPE.MX, 5004),
+      (resp) => { switchedMx = resp; },
+      { address: '203.0.113.10' },
+      { queryPg, isPgActive: () => true, bypassRateLimit: true, resolveNewsHost }
+    );
+    assert.equal(switchedMx.header.rcode, Packet.RCODE.NOERROR);
+    assert.ok(switchedMx.answers.some((a) => a.type === Packet.TYPE.MX && a.exchange === DNS_CONFIG.MAIL_HOST));
+
+    let switchedSpf = null;
+    await handleDnsRequest(
+      createQueryPacket('globalchronicle.org', Packet.TYPE.TXT, 5005),
+      (resp) => { switchedSpf = resp; },
+      { address: '203.0.113.10' },
+      { queryPg, isPgActive: () => true, bypassRateLimit: true, resolveNewsHost }
+    );
+    assert.ok(switchedSpf.answers.some((a) => a.type === Packet.TYPE.TXT && String(a.data).includes('v=spf1')));
+
+    let switchedDmarc = null;
+    await handleDnsRequest(
+      createQueryPacket('_dmarc.globalchronicle.org', Packet.TYPE.TXT, 5006),
+      (resp) => { switchedDmarc = resp; },
+      { address: '203.0.113.10' },
+      { queryPg, isPgActive: () => true, bypassRateLimit: true, resolveNewsHost }
+    );
+    assert.ok(switchedDmarc.answers.some((a) => a.type === Packet.TYPE.TXT && String(a.data).includes('rua=mailto:desk@globalchronicle.org')));
   } finally {
     DNS_CONFIG.PUBLIC_EDGE_IP = originalEdgeIpv4;
     DNS_CONFIG.PUBLIC_DNS_IP = originalDnsIpv4;

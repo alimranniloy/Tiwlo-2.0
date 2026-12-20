@@ -121,6 +121,10 @@ export async function deleteNewsCategory(id: string): Promise<void> {
   await apiJson(`/api/news/categories/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
+export async function fetchReportersAdminApi(): Promise<{ reporters: ReporterProfile[] }> {
+  return apiJson('/api/news/reporters');
+}
+
 export async function submitReporterApplicationApi(payload: Record<string, unknown>): Promise<{ reporter: ReporterProfile; message: string }> {
   return apiJson('/api/news/reporters/apply', {
     method: 'POST',

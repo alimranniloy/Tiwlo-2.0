@@ -15,6 +15,7 @@ import {
   Newspaper,
   RefreshCw,
   Save,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import { SERVER_IPV4, SERVER_IPV6 } from '../config/platformConfig';
@@ -45,6 +46,8 @@ export default function AdminNewsroomView({
     totalSubscribers: 0,
   });
   const [uploadFolders, setUploadFolders] = useState([]);
+  const [reporters, setReporters] = useState([]);
+  const [approvingId, setApprovingId] = useState('');
   const [settings, setSettings] = useState({
     siteDomain: 'dailybulletin.site',
     siteName: 'Daily Bulletin',
@@ -68,9 +71,10 @@ export default function AdminNewsroomView({
     try {
       const token = localStorage.getItem('stockpro_session');
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const [summaryRes, dnsRes] = await Promise.all([
+      const [summaryRes, dnsRes, repRes] = await Promise.all([
         fetch('/api/news/admin/summary', { credentials: 'include', headers }),
         fetch('/api/domains/config/dns', { credentials: 'include', headers }).catch(() => null),
+        fetch('/api/news/reporters', { credentials: 'include', headers }).catch(() => null),
       ]);
       const summaryData = await summaryRes.json().catch(() => ({}));
       if (!summaryRes.ok) {
@@ -79,6 +83,11 @@ export default function AdminNewsroomView({
       if (summaryData.settings) setSettings((prev) => ({ ...prev, ...summaryData.settings }));
       if (summaryData.stats) setStats(summaryData.stats);
       if (Array.isArray(summaryData.uploadFolders)) setUploadFolders(summaryData.uploadFolders);
+
+      if (repRes?.ok) {
+        const repJson = await repRes.json().catch(() => ({}));
+        if (Array.isArray(repJson.reporters)) setReporters(repJson.reporters);
+      }
 
       if (dnsRes?.ok) {
         const d = await dnsRes.json().catch(() => ({}));
@@ -130,6 +139,38 @@ export default function AdminNewsroomView({
   };
 
   const liveDomainUrl = `https://${settings.siteDomain || 'dailybulletin.site'}`;
+  const pendingReporters = reporters.filter((r) => r.status === 'pending');
+
+  const handleQuickApproveReporter = async (rep) => {
+    setApprovingId(rep.id);
+    try {
+      const token = localStorage.getItem('stockpro_session');
+      const res = await fetch(`/api/news/reporters/${encodeURIComponent(rep.id)}`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ status: 'approved', verified: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.reporter) {
+        throw new Error(data?.error || 'Could not approve correspondent.');
+      }
+      setReporters((prev) => prev.map((r) => (r.id === rep.id ? data.reporter : r)));
+      setStats((prev) => ({
+        ...prev,
+        approvedReporters: Number(prev.approvedReporters || 0) + 1,
+        pendingReporters: Math.max(0, Number(prev.pendingReporters || 0) - 1),
+      }));
+      showToast?.(`${rep.name} (${data.reporter.pressId}) approved & Press ID issued.`, 'success');
+    } catch (err) {
+      showToast?.(err.message || 'Approval failed.', 'error');
+    } finally {
+      setApprovingId('');
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -242,6 +283,81 @@ export default function AdminNewsroomView({
             </div>
           );
         })}
+      </div>
+
+      {/* Pending Correspondent & Press ID Verification Queue */}
+      <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 dark:border-neutral-800 pb-3">
+          <div>
+            <h2 className="text-sm font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+              <BadgeCheck className="w-4 h-4 text-emerald-600 dark:text-[#1ED760]" />
+              <span>Pending Correspondent &amp; Press ID Applications ({pendingReporters.length})</span>
+            </h2>
+            <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+              Submitted KYC &amp; journalist accreditation applications awaiting review.
+            </p>
+          </div>
+          <a
+            href={`${liveDomainUrl}/desk/reporters`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 px-3 py-1.5 text-xs font-semibold text-neutral-800 dark:text-neutral-100 hover:border-[#1ED760]"
+          >
+            <span>Inspect All in Desk</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+
+        {pendingReporters.length === 0 ? (
+          <p className="text-xs text-neutral-500 dark:text-neutral-400">
+            No pending correspondent applications right now. ({reporters.length} total reporters on file.)
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {pendingReporters.map((rep) => (
+              <div
+                key={rep.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300/60 dark:border-amber-700/50 bg-amber-50/40 dark:bg-amber-950/20 p-3.5"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-sm text-neutral-900 dark:text-white truncate">{rep.name}</span>
+                    <span className="rounded bg-amber-100 dark:bg-amber-900/60 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                      {rep.pressId}
+                    </span>
+                  </div>
+                  <div className="text-xs text-neutral-600 dark:text-neutral-300 truncate mt-0.5">
+                    {rep.role} · {rep.beat} · {rep.email}
+                  </div>
+                  {rep.identityDocNumber && (
+                    <div className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 mt-0.5">
+                      {rep.identityDocType || 'ID'}: {rep.identityDocNumber}
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={`${liveDomainUrl}/desk/reporters`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-lg border border-neutral-300 dark:border-neutral-700 px-2.5 py-1.5 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:border-[#1ED760]"
+                  >
+                    View KYC
+                  </a>
+                  <button
+                    type="button"
+                    disabled={approvingId === rep.id}
+                    onClick={() => handleQuickApproveReporter(rep)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#1ED760] px-3 py-1.5 text-xs font-bold text-[#121212] hover:bg-[#19c054] cursor-pointer disabled:opacity-60"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>{approvingId === rep.id ? 'Approving…' : 'Approve'}</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BadgeCheck,
@@ -35,8 +35,23 @@ interface ReportersAdminPageProps {
 export function ReportersAdminPage({
   reporters,
   onReportersChange,
-}: ReportersAdminPageProps) {
-  const [filter, setFilter] = useState<'all' | 'pending' | 'approved'>('all');
+  onRefresh,
+  refreshing = false,
+}: ReportersAdminPageProps & { onRefresh?: () => void; refreshing?: boolean }) {
+  const initialPending = reporters.filter((r) => r.status === 'pending').length;
+  const userToggledFilterRef = useRef(false);
+  const [filter, setFilter] = useState<'all' | 'pending' | 'approved'>(
+    initialPending > 0 ? 'pending' : 'all',
+  );
+  const selectFilter = (next: 'all' | 'pending' | 'approved') => {
+    userToggledFilterRef.current = true;
+    setFilter(next);
+  };
+  useEffect(() => {
+    if (!userToggledFilterRef.current && initialPending > 0 && filter === 'all') {
+      setFilter('pending');
+    }
+  }, [initialPending, filter]);
   const [inspectingId, setInspectingId] = useState<string | null>(null);
   const [zoomImage, setZoomImage] = useState<{ label: string; url: string } | null>(null);
   const [previewCard, setPreviewCard] = useState<ReporterProfile | null>(null);
@@ -618,10 +633,21 @@ export function ReportersAdminPage({
           </p>
         </div>
 
-        <div className="flex items-center gap-1 border border-rule bg-white p-1 text-xs font-semibold">
+        <div className="flex flex-wrap items-center gap-2">
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={refreshing}
+              className="cursor-pointer border border-rule bg-white px-3 py-1.5 text-xs font-semibold text-ink hover:border-bulletin hover:text-bulletin disabled:opacity-60"
+            >
+              {refreshing ? 'Refreshing…' : 'Refresh'}
+            </button>
+          )}
+          <div className="flex items-center gap-1 border border-rule bg-white p-1 text-xs font-semibold">
           <button
             type="button"
-            onClick={() => setFilter('all')}
+            onClick={() => selectFilter('all')}
             className={`cursor-pointer px-3 py-1.5 ${
               filter === 'all' ? 'bg-bulletin text-white' : 'text-ink-muted hover:text-ink'
             }`}
@@ -630,7 +656,7 @@ export function ReportersAdminPage({
           </button>
           <button
             type="button"
-            onClick={() => setFilter('pending')}
+            onClick={() => selectFilter('pending')}
             className={`cursor-pointer px-3 py-1.5 ${
               filter === 'pending' ? 'bg-bulletin text-white' : 'text-ink-muted hover:text-ink'
             }`}
@@ -639,13 +665,14 @@ export function ReportersAdminPage({
           </button>
           <button
             type="button"
-            onClick={() => setFilter('approved')}
+            onClick={() => selectFilter('approved')}
             className={`cursor-pointer px-3 py-1.5 ${
               filter === 'approved' ? 'bg-bulletin text-white' : 'text-ink-muted hover:text-ink'
             }`}
           >
             Verified ({approvedCount})
           </button>
+        </div>
         </div>
       </div>
 

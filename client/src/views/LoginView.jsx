@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import TiwloPageLoader from '../components/TiwloUniqueLoader';
 import AuthBrandPanel from '../components/auth/AuthBrandPanel';
-import { getMainAppUrl } from '../utils/navigation';
+import { getAuthUrl, getMainAppUrl } from '../utils/navigation';
 
 const API_BASE = '/api';
 
@@ -39,7 +39,8 @@ export default function LoginView({
   onLoginSuccess,
   onNavigateToRegister,
   onAccountDisabled,
-  showToast
+  showToast,
+  portalContext = null
 }) {
   const isPickAppSignIn = (() => {
     const params = new URLSearchParams(window.location.search);
@@ -191,13 +192,14 @@ export default function LoginView({
   const startSocialLogin = (provider) => {
     const params = new URLSearchParams();
     const search = new URLSearchParams(window.location.search);
-    const returnTo = search.get('return_to');
+    const returnTo = search.get('return_to') || portalContext?.defaultReturnTo || '';
     if (returnTo) params.set('return_to', returnTo);
     for (const key of ['pick_code_challenge', 'pick_state']) {
       const value = search.get(key);
       if (value) params.set(key, value);
     }
-    window.location.assign(`/api/auth/${provider}${params.size ? `?${params}` : ''}`);
+    const targetPath = `/api/auth/${provider}${params.size ? `?${params}` : ''}`;
+    window.location.assign(portalContext ? getAuthUrl(targetPath) : targetPath);
   };
 
   const returnToPickApp = async (sessionToken) => {
@@ -930,11 +932,28 @@ export default function LoginView({
 
       <div className="auth-v3-layout grid min-h-dvh w-full grid-cols-1 bg-white lg:grid-cols-2">
         <AuthBrandPanel
-          title="Accelerate your business with Tiwlo."
-          description="Sign in to reach your storefront, retail tools, and cloud workspace."
+          badgeText={portalContext ? portalContext.siteName : 'One Tiwlo Account'}
+          title={portalContext ? `Sign in to ${portalContext.siteName}.` : 'Accelerate your business with Tiwlo.'}
+          description={portalContext ? `Access ${portalContext.siteName} saved stories, correspondent credentials, and editorial tools with your account.` : 'Sign in to reach your storefront, retail tools, and cloud workspace.'}
+          highlightsList={portalContext ? [
+            'Reader bookmarks & saved dispatches',
+            'Correspondent accreditation & verified Press ID',
+            'Editorial Newsroom Desk & publishing access',
+          ] : undefined}
         />
         <section className="auth-v3-form-panel flex min-h-dvh min-w-0 flex-col bg-white px-6 py-8 sm:px-12 lg:px-14">
-          
+          {portalContext?.onBack && (
+            <div className="mb-4 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={portalContext.onBack}
+                className="cursor-pointer text-[13px] font-medium text-[#444746] hover:text-[#000000]"
+              >
+                ← Back to {portalContext.siteName}
+              </button>
+            </div>
+          )}
+
           {/* Top Brand Logo */}
           <div className="lg:hidden">
             <img
@@ -1268,7 +1287,9 @@ export default function LoginView({
                 <p className="text-[14px] text-[#444746] dark:text-[#C4C7C5] mt-1 leading-normal">
                   {isPickAppSignIn
                     ? `Sign in with the Tiwlo account you want to use in ${isPickDeliveryAppSignIn ? 'PICK Delivery' : 'PICK'}.`
-                    : 'to continue to Tiwlo ID'}
+                    : portalContext
+                      ? `to continue to ${portalContext.siteName}`
+                      : 'to continue to Tiwlo ID'}
                 </p>
               </div>
 

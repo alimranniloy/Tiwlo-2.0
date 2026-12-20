@@ -30,6 +30,7 @@ import {
   Search
 } from 'lucide-react';
 import TiwloPageLoader from '../components/TiwloUniqueLoader';
+import { getAuthUrl } from '../utils/navigation';
 
 const API_BASE = '/api';
 
@@ -37,7 +38,8 @@ export default function CreateAccountView({
   onNavigateToLogin,
   onRegisterSuccess,
   showToast,
-  initialSsoData = null
+  initialSsoData = null,
+  portalContext = null
 }) {
   // Stepper state: 1, 2, 3, 4 (Verify Email), 5 (Setup 2FA) or 'success'
   const [socialProfileMode] = useState(() =>
@@ -238,13 +240,15 @@ export default function CreateAccountView({
   const startSocialLogin = (provider) => {
     const params = new URLSearchParams();
     const search = new URLSearchParams(window.location.search);
-    const returnTo = search.get('return_to');
+    const returnTo = search.get('return_to') || portalContext?.defaultReturnTo || '';
     if (returnTo) params.set('return_to', returnTo);
     for (const key of ['pick_code_challenge', 'pick_state']) {
       const value = search.get(key);
       if (value) params.set(key, value);
     }
-    window.location.assign(`/api/auth/${provider}${params.toString() ? `?${params}` : ''}`);
+    const query = params.toString();
+    const targetPath = `/api/auth/${provider}${query ? `?${query}` : ''}`;
+    window.location.assign(portalContext ? getAuthUrl(targetPath) : targetPath);
   };
 
   // Live Sync: Check email uniqueness in real-time
@@ -1167,11 +1171,14 @@ export default function CreateAccountView({
 
   // Helper titles & subtitles per step
   const getStepHeader = () => {
+    const accountLabel = portalContext?.siteName || 'Tiwlo';
     switch (step) {
       case 1:
         return {
-          title: 'Create a Tiwlo Account',
-          subtitle: 'Enter your credentials to access your Tiwlo SaaS cloud workspace and services.'
+          title: portalContext ? `Create your ${accountLabel} account` : 'Create a Tiwlo Account',
+          subtitle: portalContext
+            ? `Register once with full Tiwlo verification for ${accountLabel} bookmarks, comments, and press credentials.`
+            : 'Enter your credentials to access your Tiwlo SaaS cloud workspace and services.'
         };
       case 2:
         return {
@@ -1253,11 +1260,18 @@ export default function CreateAccountView({
                 {headerInfo.subtitle}
               </p>
               <ul className="mt-8 hidden flex-col gap-4 lg:flex">
-                {[
-                  'Online store and retail tools',
-                  'Cloud workspace and account services',
-                  'One account for your Tiwlo workspace'
-                ].map(item => (
+                {(portalContext
+                  ? [
+                      `Full access to ${portalContext.siteName} articles & saved lists`,
+                      'Verified email & Two-Step security protection',
+                      'Single account with Google, GitHub & Tiwi ID sign-in'
+                    ]
+                  : [
+                      'Online store and retail tools',
+                      'Cloud workspace and account services',
+                      'One account for your Tiwlo workspace'
+                    ]
+                ).map(item => (
                   <li key={item} className="flex items-center gap-3 text-sm text-white/80">
                     <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-[#1ed760] text-[#121212]">
                       <Check className="size-3.5" strokeWidth={3} aria-hidden="true" />
@@ -1297,7 +1311,17 @@ export default function CreateAccountView({
           {/* RIGHT COLUMN: INTERACTIVE FORM & GOOGLE CONTROLS            */}
           {/* ============================================================ */}
           <div className="auth-v3-form-panel flex min-w-0 flex-col justify-center px-6 py-8 sm:px-12 lg:min-h-dvh lg:px-14">
-            
+            {portalContext?.onBack && (
+              <div className="mx-auto mb-4 w-full max-w-sm">
+                <button
+                  type="button"
+                  onClick={portalContext.onBack}
+                  className="cursor-pointer text-[13px] font-medium text-[#444746] hover:text-[#000000]"
+                >
+                  ← Back to {portalContext.siteName}
+                </button>
+              </div>
+            )}
             <div className="mx-auto w-full max-w-sm space-y-4">
               {/* Error Message Alert (Google Minimal Style - No Background) */}
               {errorMsg && (

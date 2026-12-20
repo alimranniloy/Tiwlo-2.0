@@ -35,7 +35,28 @@ import { logActivity } from '../db/storeDataAdapter.js';
 import { requireAdmin } from '../administrator/adminRoutes.js';
 import { enforceStaffIpForLogin } from '../administrator/staffSecurityService.js';
 import { SocialDB } from '../social/socialDb.js';
-import { listConfiguredNewsHostVariants, refreshNewsHostCache } from '../news/newsDb.js';
+import { getNewsEmailBrandConfig, listConfiguredNewsHostVariants, refreshNewsHostCache, resolveNewsHostAsync } from '../news/newsDb.js';
+
+async function resolveAuthEmailBrand(req) {
+  try {
+    const rawHost = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(',')[0].trim();
+    const match = await resolveNewsHostAsync(rawHost);
+    if (match) {
+      return getNewsEmailBrandConfig(match);
+    }
+    const originHeader = String(req?.headers?.origin || req?.headers?.referer || '').trim();
+    if (originHeader) {
+      const originHost = new URL(originHeader).hostname;
+      const originMatch = await resolveNewsHostAsync(originHost);
+      if (originMatch) {
+        return getNewsEmailBrandConfig(originMatch);
+      }
+    }
+  } catch {
+    // Fallback to default Tiwlo brand
+  }
+  return null;
+}
 import { PLATFORM_CONFIG } from '../config/platformConfig.js';
 import {
   getWebSsoBridgeUrl,
@@ -1617,10 +1638,12 @@ router.post('/auth/register', selectRegistrationGuards, blockBannedDeviceMiddlew
 
     const verifyOtp = await generateSecureOtp(newUser.email, 'email_verify', 15);
     const masked = maskEmail(newUser.email);
+    const emailBrand = await resolveAuthEmailBrand(req);
     const emailResult = await sendSignupVerificationOtpEmail({
       to: newUser.email,
       name: newUser.name || newUser.storeName,
-      code: verifyOtp.code
+      code: verifyOtp.code,
+      brand: emailBrand
     }).catch(e => ({ success: false, delivered: false, status: 'failed', error: e.message }));
 
     return res.status(201).json({
@@ -1831,6 +1854,7 @@ router.post('/auth/login', securityLimiters.login, securityLimiters.otpRequestIp
       userAgent: req.get('user-agent')
     });
 
+    const emailBrand = await resolveAuthEmailBrand(req);
     const isEmailVerified = user.emailVerified === true;
     if (!isEmailVerified) {
       const otpResult = await generateSecureOtp(user.email, 'email_verify', 15);
@@ -1839,7 +1863,8 @@ router.post('/auth/login', securityLimiters.login, securityLimiters.otpRequestIp
       const emailResult = await sendSignupVerificationOtpEmail({
         to: user.email,
         name: user.name || user.storeName,
-        code: otpResult.code
+        code: otpResult.code,
+        brand: emailBrand
       }).catch(err => ({ success: false, delivered: false, error: err.message }));
       if (!emailResult?.success) {
         await deleteOtpSession(otpResult.token);
@@ -1867,7 +1892,8 @@ router.post('/auth/login', securityLimiters.login, securityLimiters.otpRequestIp
       const emailResult = await sendTwoFactorOtpEmail({
         to: user.email,
         name: user.name || user.storeName,
-        code: otpResult.code
+        code: otpResult.code,
+        brand: emailBrand
       }).catch(error => ({ success: false, delivered: false, error: error.message }));
       if (!emailResult?.success) {
         await deleteOtpSession(otpResult.token);
@@ -1900,7 +1926,8 @@ router.post('/auth/login', securityLimiters.login, securityLimiters.otpRequestIp
     const emailResult = await sendTwoFactorOtpEmail({
       to: user.email,
       name: user.name || user.storeName,
-      code: otpResult.code
+      code: otpResult.code,
+      brand: emailBrand
     }).catch(error => ({ success: false, delivered: false, error: error.message }));
     if (!emailResult?.success && !twoFaStatus.totpEnabled) {
       await deleteOtpSession(otpResult.token);
@@ -2122,10 +2149,12 @@ router.post('/auth/resend-2fa', securityLimiters.otpRequestIp, securityLimiters.
     const [u, d] = user.email.split('@');
     const masked = `${u[0]}***@${d}`;
 
+    const emailBrand = await resolveAuthEmailBrand(req);
     const emailResult = await sendTwoFactorOtpEmail({
       to: user.email,
       name: user.name || user.storeName,
-      code: newOtp.code
+      code: newOtp.code,
+      brand: emailBrand
     }).catch(error => ({ success: false, delivered: false, status: 'failed', error: error.message }));
 
     (await logActivity('auth', '2FA Code Resent', `Target: ${user.email} • Status: ${emailResult?.status}`));
@@ -2173,10 +2202,12 @@ router.post('/auth/resend-setup-2fa', securityLimiters.otpRequestIp, securityLim
     const [u, d] = user.email.split('@');
     const masked = `${u[0]}***@${d}`;
 
+    const emailBrand = await resolveAuthEmailBrand(req);
     const emailResult = await sendTwoFactorOtpEmail({
       to: user.email,
       name: user.name || user.storeName,
-      code: newOtp.code
+      code: newOtp.code,
+      brand: emailBrand
     }).catch(error => ({ success: false, delivered: false, status: 'failed', error: error.message }));
 
     (await logActivity('auth', '2FA Setup Code Resent', `Target: ${user.email} • Status: ${emailResult?.status}`));
@@ -2429,13 +2460,15 @@ router.post('/auth/verify-email', securityLimiters.otpVerifyIp, securityLimiters
     }
 
     const masked = maskEmail(user.email);
+    const emailBrand = await resolveAuthEmailBrand(req);
 
     if (user.twoFactorEnabled === true) {
       const twoFaOtp = await generateSecureOtp(user.email, 'login_2fa', 10);
       const emailResult = await sendTwoFactorOtpEmail({
         to: user.email,
         name: user.name || user.storeName,
-        code: twoFaOtp.code
+        code: twoFaOtp.code,
+        brand: emailBrand
       }).catch(err => ({ success: false, delivered: false, error: err.message }));
 
       return res.json({
@@ -2455,7 +2488,8 @@ router.post('/auth/verify-email', securityLimiters.otpVerifyIp, securityLimiters
       const emailResult = await sendTwoFactorOtpEmail({
         to: user.email,
         name: user.name || user.storeName,
-        code: setupOtp.code
+        code: setupOtp.code,
+        brand: emailBrand
       }).catch(err => ({ success: false, delivered: false, error: err.message }));
 
       return res.json({
@@ -2535,10 +2569,12 @@ router.post('/auth/change-email', authorizeEmailCorrection, async (req, res) => 
     const [u, d] = cleanNewEmail.split('@');
     const masked = `${u[0]}***@${d}`;
 
+    const emailBrand = await resolveAuthEmailBrand(req);
     const emailResult = await sendSignupVerificationOtpEmail({
       to: cleanNewEmail,
       name: user.name || user.storeName,
-      code: newOtp.code
+      code: newOtp.code,
+      brand: emailBrand
     }).catch(err => ({ success: false, delivered: false, status: 'failed', error: err.message }));
 
     (await logActivity('auth', 'User Updated Email Address', `Old: ${session.email} • New: ${cleanNewEmail}`, user.tiwiId));
@@ -2586,10 +2622,12 @@ router.post('/auth/resend-email-verification', securityLimiters.otpRequestIp, se
     const [u, d] = user.email.split('@');
     const masked = `${u[0]}***@${d}`;
 
+    const emailBrand = await resolveAuthEmailBrand(req);
     const emailResult = await sendSignupVerificationOtpEmail({
       to: user.email,
       name: user.name || user.storeName,
-      code: newOtp.code
+      code: newOtp.code,
+      brand: emailBrand
     }).catch(err => ({ success: false, delivered: false, status: 'failed', error: err.message }));
 
     return res.json({
@@ -2629,10 +2667,12 @@ router.post('/auth/forgot-password/request', securityLimiters.otpRequestIp, secu
     const [u, d] = user.email.split('@');
     const masked = `${u[0]}***@${d}`;
 
+    const emailBrand = await resolveAuthEmailBrand(req);
     const emailResult = await sendPasswordResetOtpEmail({
       to: user.email,
       name: user.name || user.storeName,
-      code: otp.code
+      code: otp.code,
+      brand: emailBrand
     }).catch(error => ({ success: false, delivered: false, status: 'failed', error: error.message }));
 
     if (!emailResult?.success) {

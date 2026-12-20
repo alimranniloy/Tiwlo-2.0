@@ -46,12 +46,24 @@ export function renderBaseEmail({
   title,
   recipientEmail,
   contentHtml,
-  preheader = ''
+  preheader = '',
+  brand = null
 }) {
   const currentYear = new Date().getFullYear();
-  const safeTitle = escapeEmailHtml(title || 'Tiwlo');
+  const brandName = String(brand?.siteName || PLATFORM_CONFIG.emailSenderName).trim() || PLATFORM_CONFIG.emailSenderName;
+  const brandUrl = sanitizeEmailUrl(brand?.siteUrl || getPlatformUrl(), getPlatformUrl());
+  const brandLogoUrl = sanitizeEmailUrl(brand?.logoUrl || getPlatformUrl('tiwlo-light-logo.png'), getPlatformUrl('tiwlo-light-logo.png'));
+  const brandDomain = String(brand?.siteDomain || PLATFORM_CONFIG.primaryDomain).trim();
+  const safeBrandName = escapeEmailHtml(brandName);
+  const safeTitle = escapeEmailHtml(title || brandName);
   const safePreheader = escapeEmailHtml(preheader);
   const safeRecipient = recipientEmail ? escapeEmailHtml(recipientEmail) : '';
+  const footerSummary = brand?.isNewsBrand
+    ? `You received this message regarding your account or reader briefing on ${safeBrandName} (${escapeEmailHtml(brandDomain)}).`
+    : 'You received this email to let you know about important changes to your Tiwlo Account and services.';
+  const copyrightLine = brand?.copyrightText
+    ? escapeEmailHtml(brand.copyrightText)
+    : `&copy; ${currentYear} ${safeBrandName}. All rights reserved.`;
 
   return `<!DOCTYPE html>
 <html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
@@ -108,8 +120,8 @@ export function renderBaseEmail({
               <table role="presentation" border="0" cellpadding="0" cellspacing="0">
                 <tr>
                   <td align="center">
-                    <a href="${getPlatformUrl()}" target="_blank" style="text-decoration: none; display: inline-block;">
-                      <img src="${getPlatformUrl('tiwlo-light-logo.png')}" alt="${PLATFORM_CONFIG.emailSenderName}" width="120" height="40" style="display: block; width: 120px; height: 40px; object-fit: contain; border: 0;" />
+                    <a href="${brandUrl}" target="_blank" style="text-decoration: none; display: inline-block;">
+                      <img src="${brandLogoUrl}" alt="${safeBrandName}" width="140" height="40" style="display: block; max-width: 160px; height: 40px; object-fit: contain; border: 0;" />
                     </a>
                   </td>
                 </tr>
@@ -144,13 +156,15 @@ export function renderBaseEmail({
           <tr>
             <td style="padding: 24px 32px 28px 32px; text-align: center; font-size: 11px; line-height: 16px; color: #5f6368; font-family: Roboto, Arial, sans-serif;">
               <div style="margin-bottom: 8px;">
-                You received this email to let you know about important changes to your Tiwlo Account and services.
+                ${footerSummary}
               </div>
               <div style="color: #70757a; margin-bottom: 8px;">
-                This message was sent from a notification-only address that cannot accept incoming email. Please do not reply directly to this message.
+                ${brand?.contactEmail
+                  ? `Editorial &amp; Reader Desk: ${escapeEmailHtml(brand.contactEmail)}`
+                  : 'This message was sent from a notification-only address that cannot accept incoming email. Please do not reply directly to this message.'}
               </div>
               <div style="color: #70757a;">
-                &copy; ${currentYear} Tiwlo, Inc. All rights reserved.
+                ${copyrightLine}
               </div>
             </td>
           </tr>

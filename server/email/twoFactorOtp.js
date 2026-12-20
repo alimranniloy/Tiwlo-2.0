@@ -9,15 +9,18 @@ import { renderBaseEmail, escapeEmailHtml } from './baseTemplate.js';
  * - Clear 10-minute expiry advisory
  * - Security instruction if unexpected
  */
-export function renderTwoFactorEmail({ to, name, code }) {
+export function renderTwoFactorEmail({ to, name, code, brand = null }) {
   const safeCode = escapeEmailHtml(code);
+  const brandName = String(brand?.siteName || 'Tiwlo').trim() || 'Tiwlo';
+  const safeBrand = escapeEmailHtml(brandName);
+  const accountLabel = brand?.isNewsBrand ? `${safeBrand} Account` : 'Tiwlo Account';
   const contentHtml = `
     <h1 style="margin: 0 0 16px 0; font-size: 22px; font-weight: 500; line-height: 28px; color: #202124; text-align: center;">
       2-Step Verification
     </h1>
 
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 22px; color: #3c4043; text-align: center;">
-      Use this code to complete sign-in to your Tiwlo Account.
+      Use this code to complete sign-in to your ${accountLabel}.
     </p>
 
     <!-- Verification Code Container -->
@@ -39,15 +42,16 @@ export function renderTwoFactorEmail({ to, name, code }) {
 
     <div style="margin-top: 24px; padding: 16px; background-color: #f8f9fa; border-radius: 8px; border: 1px solid #e8eaed;">
       <p style="margin: 0; font-size: 12px; line-height: 18px; color: #5f6368;">
-        <strong>Security tip:</strong> Never share your verification code with anyone. Tiwlo employees will never call or message you asking for your verification code. If you did not make this request, someone may know your password. Change your password immediately to keep your account safe.
+        <strong>Security tip:</strong> Never share your verification code with anyone. ${safeBrand} staff will never call or message you asking for your verification code. If you did not make this request, someone may know your password. Change your password immediately to keep your account safe.
       </p>
     </div>
   `;
 
   return renderBaseEmail({
-    title: `${safeCode} is your Tiwlo 2-Step Verification code`,
+    title: `${safeCode} is your ${brandName} 2-Step Verification code`,
     recipientEmail: to,
     contentHtml,
-    preheader: `${safeCode} is your Tiwlo 2-Step Verification code. Valid for 10 minutes.`
+    preheader: `${safeCode} is your ${brandName} 2-Step Verification code. Valid for 10 minutes.`,
+    brand
   });
 }

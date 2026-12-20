@@ -8,15 +8,18 @@ import { renderBaseEmail, escapeEmailHtml } from './baseTemplate.js';
  * - High-visibility verification code
  * - Clear safety disclaimer
  */
-export function renderPasswordResetEmail({ to, name, code }) {
+export function renderPasswordResetEmail({ to, name, code, brand = null }) {
   const safeCode = escapeEmailHtml(code);
+  const brandName = String(brand?.siteName || 'Tiwlo').trim() || 'Tiwlo';
+  const safeBrand = escapeEmailHtml(brandName);
+  const accountLabel = brand?.isNewsBrand ? `${safeBrand} Account` : 'Tiwlo Account';
   const contentHtml = `
     <h1 style="margin: 0 0 16px 0; font-size: 22px; font-weight: 500; line-height: 28px; color: #202124; text-align: center;">
       Reset your password
     </h1>
 
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 22px; color: #3c4043; text-align: center;">
-      We received a request to reset the password for your Tiwlo Account. Enter this code to set a new password:
+      We received a request to reset the password for your ${accountLabel}. Enter this code to set a new password:
     </p>
 
     <!-- Verification Code Container -->
@@ -44,9 +47,10 @@ export function renderPasswordResetEmail({ to, name, code }) {
   `;
 
   return renderBaseEmail({
-    title: `${safeCode} is your Tiwlo password recovery code`,
+    title: `${safeCode} is your ${brandName} password recovery code`,
     recipientEmail: to,
     contentHtml,
-    preheader: `${safeCode} is your Tiwlo password recovery code. Enter this code to choose a new password.`
+    preheader: `${safeCode} is your ${brandName} password recovery code. Enter this code to choose a new password.`,
+    brand
   });
 }

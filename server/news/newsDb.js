@@ -493,6 +493,27 @@ export async function resolveNewsHostAsync(hostname, { forceRefresh = false } = 
   return resolveNewsHost(hostname);
 }
 
+export function getNewsEmailBrandConfig(settingsOverride = null) {
+  const settings = settingsOverride || cachedSiteSettings || {};
+  const siteDomain = normalizeNewsDomainInput(settings.siteDomain || DEFAULT_NEWS_DOMAIN) || DEFAULT_NEWS_DOMAIN;
+  const siteName = String(settings.siteName || DEFAULT_NEWS_SITE_NAME).trim() || DEFAULT_NEWS_SITE_NAME;
+  const rawContact = String(settings.contactEmail || '').trim().toLowerCase();
+  const contactLocal = rawContact.includes('@') ? rawContact.split('@')[0] : 'desk';
+  const contactEmail = /^[^\s@]+@[^\s@]+$/.test(rawContact) && rawContact.endsWith(`@${siteDomain}`)
+    ? rawContact
+    : `${contactLocal || 'desk'}@${siteDomain}`;
+  return {
+    isNewsBrand: true,
+    siteName,
+    siteDomain,
+    contactEmail,
+    noreplyEmail: `noreply@${siteDomain}`,
+    siteUrl: `https://${siteDomain}`,
+    logoUrl: `https://${siteDomain}/daily-bulletin-logo.png`,
+    copyrightText: String(settings.copyrightText || `© ${siteName}. All rights reserved.`).trim()
+  };
+}
+
 export function listConfiguredNewsHostVariants() {
   const domain = normalizeNewsDomainInput(cachedSiteSettings.siteDomain || DEFAULT_NEWS_DOMAIN);
   return domain ? [domain, `www.${domain}`] : [];
@@ -520,13 +541,33 @@ export async function updateNewsSiteSettings(patch = {}) {
     nextDomain = normalized;
   }
 
+  const domainChanged = nextDomain !== current.siteDomain;
+  const currentContact = String(current.contactEmail || '').trim();
+  let nextContactEmail = patch.contactEmail !== undefined
+    ? String(patch.contactEmail || '').trim()
+    : currentContact;
+
+  if (domainChanged) {
+    const incomingSameAsOld =
+      patch.contactEmail === undefined ||
+      nextContactEmail.toLowerCase() === currentContact.toLowerCase();
+    if (incomingSameAsOld) {
+      if (!nextContactEmail || nextContactEmail.toLowerCase().endsWith(`@${current.siteDomain}`)) {
+        const localPart = (nextContactEmail.split('@')[0] || 'desk').trim() || 'desk';
+        nextContactEmail = `${localPart}@${nextDomain}`;
+      }
+    }
+  } else if (!nextContactEmail) {
+    nextContactEmail = `desk@${nextDomain}`;
+  }
+
   const next = {
     siteDomain: nextDomain,
     siteName: patch.siteName !== undefined ? String(patch.siteName || '').trim() || DEFAULT_NEWS_SITE_NAME : current.siteName,
     activeTheme: patch.activeTheme !== undefined ? String(patch.activeTheme || '').trim() || DEFAULT_NEWS_THEME : current.activeTheme,
     tagline: patch.tagline !== undefined ? String(patch.tagline || '').trim() : current.tagline,
     editionLabel: patch.editionLabel !== undefined ? String(patch.editionLabel || '').trim() : current.editionLabel,
-    contactEmail: patch.contactEmail !== undefined ? String(patch.contactEmail || '').trim() : current.contactEmail,
+    contactEmail: nextContactEmail,
     copyrightText: patch.copyrightText !== undefined ? String(patch.copyrightText || '').trim() : current.copyrightText,
     facebookPageUrl: patch.facebookPageUrl !== undefined ? String(patch.facebookPageUrl || '').trim() : current.facebookPageUrl,
     twitterHandle: patch.twitterHandle !== undefined ? String(patch.twitterHandle || '').trim() : current.twitterHandle,

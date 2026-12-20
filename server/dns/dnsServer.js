@@ -717,7 +717,7 @@ export async function handleDnsRequest(request, send, rinfo, deps = {}) {
       // TYPE MX (Mail Exchange)
       // -------------------------------------------------------------
       case Packet.TYPE.MX: {
-        if (!authorityZone.platform) break;
+        if (!authorityZone.platform && !authorityZone.newsZone) break;
         response.answers.push({
           name: question.name,
           type: Packet.TYPE.MX,
@@ -790,14 +790,17 @@ export async function handleDnsRequest(request, send, rinfo, deps = {}) {
           }
         }
 
-        if (!authorityZone.platform) break;
+        if (!authorityZone.platform && !authorityZone.newsZone) break;
         if (queryDomain.startsWith('_dmarc')) {
+          const ruaAddr = authorityZone.newsZone
+            ? `desk@${authorityZone.domain}`
+            : DNS_CONFIG.SECURITY_EMAIL;
           response.answers.push({
             name: question.name,
             type: Packet.TYPE.TXT,
             class: Packet.CLASS.IN,
             ttl: DNS_CONFIG.DEFAULT_TTL,
-            data: `v=DMARC1; p=${PLATFORM_CONFIG.dnsDmarcPolicy}; rua=mailto:${DNS_CONFIG.SECURITY_EMAIL}; pct=100; sp=${PLATFORM_CONFIG.dnsDmarcPolicy}`
+            data: `v=DMARC1; p=${PLATFORM_CONFIG.dnsDmarcPolicy}; rua=mailto:${ruaAddr}; pct=100; sp=${PLATFORM_CONFIG.dnsDmarcPolicy}`
           });
         } else {
           response.answers.push({
@@ -805,7 +808,7 @@ export async function handleDnsRequest(request, send, rinfo, deps = {}) {
             type: Packet.TYPE.TXT,
             class: Packet.CLASS.IN,
             ttl: DNS_CONFIG.DEFAULT_TTL,
-            data: `v=spf1 mx${DNS_CONFIG.PUBLIC_MAIL_IP ? ` ip4:${DNS_CONFIG.PUBLIC_MAIL_IP}` : ''} ${PLATFORM_CONFIG.dnsSpfPolicy}`
+            data: `v=spf1 mx a${DNS_CONFIG.PUBLIC_MAIL_IP ? ` ip4:${DNS_CONFIG.PUBLIC_MAIL_IP}` : ''} include:${DNS_CONFIG.PRIMARY_DOMAIN} ${PLATFORM_CONFIG.dnsSpfPolicy}`
           });
         }
         break;
