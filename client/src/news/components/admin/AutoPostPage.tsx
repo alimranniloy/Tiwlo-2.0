@@ -271,8 +271,14 @@ export function AutoPostPage({
         purpose: 'facebook',
       });
 
-      const targetArticleUrl = customCardUrl || autoQrUrl;
-      const caption = captionTemplate
+      const targetArticleUrl =
+        customCardUrl ||
+        (activeArticle?.slug
+          ? `${window.location.origin}/article/${encodeURIComponent(activeArticle.slug)}`
+          : autoQrUrl);
+      const effectiveTemplate =
+        String(captionTemplate || '').trim() || '📰 【 {headline} 】\n\nMore info: {url}';
+      const caption = effectiveTemplate
         .replaceAll('{headline}', customHeadline)
         .replaceAll('{deck}', customDeck)
         .replaceAll('{summary}', customDeck)
@@ -485,9 +491,10 @@ export function AutoPostPage({
               className="w-full border border-rule px-3.5 py-2.5 font-serif text-sm text-ink focus:border-bulletin focus:outline-none"
             />
             <p className="mt-1 text-xs text-ink-muted">
-              Available placeholders: <code>{'{headline}'}</code>,{' '}
-              <code>{'{deck}'}</code>, <code>{'{category}'}</code>,{' '}
-              <code>{'{date}'}</code>, <code>{'{url}'}</code>
+              Default shows highlighted headline + <code>More info: {'{url}'}</code>. Each Page post
+              also receives an automatic <code>More info: {'{url}'}</code> comment. Placeholders:{' '}
+              <code>{'{headline}'}</code>, <code>{'{deck}'}</code>, <code>{'{category}'}</code>,{' '}
+              <code>{'{date}'}</code>, <code>{'{url}'}</code>.
             </p>
           </div>
         </div>

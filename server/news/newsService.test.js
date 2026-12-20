@@ -76,9 +76,19 @@ function createMemoryNewsExecutor() {
 
   async function executor(sql, params = []) {
     const q = String(sql).replace(/\s+/g, ' ').trim();
+    const maxParam = Math.max(0, ...[...q.matchAll(/\$(\d+)/g)].map((m) => Number(m[1])));
+    if (maxParam !== params.length) {
+      throw new Error(`bind message supplies ${params.length} parameters, but prepared statement "" requires ${maxParam}`);
+    }
 
-    if (/^CREATE TABLE/i.test(q) || /^INSERT INTO news_site_settings/i.test(q) || /^INSERT INTO news_autopost_config/i.test(q)) {
+    if (/^ALTER TABLE/i.test(q) || /^CREATE TABLE/i.test(q) || /^INSERT INTO news_site_settings/i.test(q) || /^INSERT INTO news_autopost_config/i.test(q)) {
       return { rows: [], rowCount: 0 };
+    }
+    if (/^UPDATE news_autopost_config SET caption_template = \$1/i.test(q)) {
+      if (tables.autopostConfig.caption_template === '{summary}%#{category}' || tables.autopostConfig.caption_template === '') {
+        tables.autopostConfig.caption_template = params[0];
+      }
+      return { rows: [], rowCount: 1 };
     }
     if (/SELECT COUNT\(\*\)::int AS cnt FROM news_categories/i.test(q)) {
       return { rows: [{ cnt: tables.categories.length }], rowCount: 1 };
@@ -114,6 +124,19 @@ function createMemoryNewsExecutor() {
     }
     if (/SELECT \* FROM news_articles ORDER BY/i.test(q)) {
       return { rows: [...tables.articles], rowCount: tables.articles.length };
+    }
+    if (/^UPDATE news_articles SET fb_post_id = CASE WHEN \$4/i.test(q)) {
+      const idx = tables.articles.findIndex((a) => a.id === params[0]);
+      if (idx === -1) return { rows: [], rowCount: 0 };
+      const prev = tables.articles[idx];
+      const next = {
+        ...prev,
+        fb_post_id: params[3] ? params[1] : prev.fb_post_id,
+        fb_posted_at: params[3] ? new Date().toISOString() : prev.fb_posted_at,
+        fb_error: params[2]
+      };
+      tables.articles[idx] = next;
+      return { rows: [next], rowCount: 1 };
     }
     if (/INSERT INTO news_articles/i.test(q)) {
       const row = {
@@ -461,10 +484,24 @@ test('Facebook Graph API integration sends appsecret_proof, multipart card uploa
           headers: { 'Content-Type': 'application/json' }
         });
       }
-      return new Response(JSON.stringify({ id: '123456', name: 'Daily Bulletin Official', link: 'https://facebook.com/123456' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      if (urlStr.includes('/comments')) {
+        return new Response(JSON.stringify({ id: '123456_998877_comment_1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          id: '123456',
+          name: 'Daily Bulletin Official',
+          link: 'https://facebook.com/123456',
+          access_token: 'EAA-resolved-page-token'
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        }
+      );
     }
     return originalFetch(url, init);
   };
@@ -479,8 +516,8 @@ test('Facebook Graph API integration sends appsecret_proof, multipart card uploa
         appId: 'app-001',
         appSecret: 'super-app-secret',
         pageId: '123456',
-        pageAccessToken: 'EAA-test-token-value',
-        captionTemplate: '{headline}\n{deck}\n{category} · {date}\n{url}',
+        pageAccessToken: 'EAA-system-user-token',
+        captionTemplate: '📰 【 {headline} 】\n\nMore info: {url}',
         defaultCardTemplate: 'editorial-gold'
       })
     });
@@ -493,6 +530,7 @@ test('Facebook Graph API integration sends appsecret_proof, multipart card uploa
     const testJson = await testRes.json();
     assert.equal(testJson.ok, true);
     assert.equal(testJson.pageName, 'Daily Bulletin Official');
+    assert.ok(capturedGraphCalls[0].url.includes('fields=id%2Cname%2Clink%2Caccess_token'));
     assert.ok(capturedGraphCalls[0].url.includes('appsecret_proof='));
 
     const pubRes = await fetch(`${baseUrl}/api/news/facebook/publish`, {
@@ -502,6 +540,7 @@ test('Facebook Graph API integration sends appsecret_proof, multipart card uploa
         headline: 'Dhaka Harbor Upgrade Begins',
         deck: 'New berths and digital customs lanes launch.',
         section: 'World',
+        articleUrl: 'https://dailybulletin.site/article/dhaka-harbor-upgrade',
         cardTemplate: 'editorial-gold',
         cardImageDataUrl: `data:image/png;base64,${PNG_1X1_BASE64}`
       })
@@ -510,15 +549,27 @@ test('Facebook Graph API integration sends appsecret_proof, multipart card uploa
     const pubJson = await pubRes.json();
     assert.equal(pubJson.ok, true);
     assert.equal(pubJson.fbPostId, '123456_998877');
+    assert.equal(pubJson.fbCommentId, '123456_998877_comment_1');
     assert.equal(pubJson.entry.status, 'published');
     assert.equal(pubJson.entry.cardTemplate, 'editorial-gold');
 
-    const photoCall = capturedGraphCalls[1];
-    assert.ok(photoCall.url.includes('/123456/photos'));
+    const photoCall = capturedGraphCalls.find((c) => c.url.includes('/123456/photos'));
+    assert.ok(photoCall, 'Expected multipart /photos Graph call');
     assert.ok(photoCall.init.body instanceof FormData);
-    assert.ok(String(photoCall.init.body.get('caption')).includes('Dhaka Harbor Upgrade Begins'));
-    assert.ok(String(photoCall.init.body.get('caption')).includes('New berths and digital customs lanes launch.'));
+    assert.equal(photoCall.init.body.get('access_token'), 'EAA-resolved-page-token');
+    assert.equal(
+      String(photoCall.init.body.get('caption')),
+      '📰 【 Dhaka Harbor Upgrade Begins 】\n\nMore info: https://dailybulletin.site/article/dhaka-harbor-upgrade'
+    );
     assert.ok(photoCall.init.body.get('source'));
+
+    const commentCall = capturedGraphCalls.find((c) => c.url.includes('/123456_998877/comments'));
+    assert.ok(commentCall, 'Expected auto-comment Graph call');
+    assert.equal(
+      commentCall.init.body.get('message'),
+      'More info: https://dailybulletin.site/article/dhaka-harbor-upgrade'
+    );
+    assert.equal(commentCall.init.body.get('access_token'), 'EAA-resolved-page-token');
 
     const cfgAfter = await (await fetch(`${baseUrl}/api/news/facebook/config`)).json();
     assert.equal(cfgAfter.logs.length, 1);
@@ -531,6 +582,163 @@ test('Facebook Graph API integration sends appsecret_proof, multipart card uploa
     setNewsDbTestExecutor(null);
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Admin bootstrap and reporters queries strictly match SQL parameters without bind mismatch', async () => {
+  const mem = createMemoryNewsExecutor();
+  mem.tables.articles.push({
+    id: 'art-1',
+    slug: 'story-1',
+    section: 'World',
+    kicker: 'Report',
+    headline: 'Published Headline',
+    deck: 'Summary',
+    author: 'Desk',
+    author_role: 'Editor',
+    author_user_id: 'u-admin',
+    reporter_id: '',
+    location: 'Dhaka',
+    published_at: '21 Dec 2026',
+    published_at_ts: new Date().toISOString(),
+    read_time_minutes: 3,
+    image_url: '',
+    image_caption: '',
+    image_credit: '',
+    body: ['Paragraph'],
+    pull_quote: '',
+    key_takeaways: [],
+    margin_notes: [],
+    tags: [],
+    featured: false,
+    is_breaking: false,
+    status: 'published',
+    views: 10,
+    card_template: 'gradient-mint',
+    card_highlight_text: '',
+    card_quote_text: '',
+    card_speaker_name: '',
+    folder_bucket: 'posts/world/art-1',
+    fb_post_id: '',
+    fb_posted_at: null,
+    fb_error: ''
+  });
+  setNewsDbTestExecutor(mem.executor);
+  setNewsRouteAuthForTest(() => ({ id: 'u-admin', name: 'Admin', email: 'admin@tiwlo.com', role: 'admin' }));
+  const { server, baseUrl } = await startTestServer();
+  try {
+    const bootRes = await fetch(`${baseUrl}/api/news/bootstrap`);
+    assert.equal(bootRes.status, 200);
+    const bootJson = await bootRes.json();
+    assert.equal(bootJson.articles.length, 1);
+
+    const repRes = await fetch(`${baseUrl}/api/news/reporters`);
+    assert.equal(repRes.status, 200);
+    const repJson = await repRes.json();
+    assert.equal(Array.isArray(repJson.reporters), true);
+  } finally {
+    setNewsRouteAuthForTest(null);
+    setNewsDbTestExecutor(null);
+    server.close();
+  }
+});
+
+test('Facebook failure records exact Graph error on article without rolling it back and supports Bengali headline format', async () => {
+  const mem = createMemoryNewsExecutor();
+  mem.tables.autopostConfig = {
+    ...mem.tables.autopostConfig,
+    enabled: true,
+    app_id: 'app-001',
+    app_secret: 'secret',
+    page_id: '515153998347749',
+    page_access_token: 'EAA-token',
+    caption_template: ''
+  };
+  mem.tables.articles.push({
+    id: 'art-bn-1',
+    slug: 'story-bn-1',
+    section: 'National',
+    kicker: 'Update',
+    headline: 'ঢাকায় মেট্রোরেল সম্প্রসারণ শুরু',
+    deck: 'নতুন স্টেশনের কাজ শুরু হয়েছে।',
+    author: 'Staff',
+    author_role: 'Reporter',
+    author_user_id: 'u-admin',
+    reporter_id: '',
+    location: 'Dhaka',
+    published_at: '21 Dec 2026',
+    published_at_ts: new Date().toISOString(),
+    read_time_minutes: 2,
+    image_url: '',
+    image_caption: '',
+    image_credit: '',
+    body: ['Body'],
+    pull_quote: '',
+    key_takeaways: [],
+    margin_notes: [],
+    tags: [],
+    featured: false,
+    is_breaking: false,
+    status: 'published',
+    views: 0,
+    card_template: 'gradient-mint',
+    card_highlight_text: '',
+    card_quote_text: '',
+    card_speaker_name: '',
+    folder_bucket: 'posts/national/art-bn-1',
+    fb_post_id: '515153998347749_111',
+    fb_posted_at: new Date().toISOString(),
+    fb_error: ''
+  });
+  setNewsDbTestExecutor(mem.executor);
+  setNewsRouteAuthForTest(() => ({ id: 'u-admin', name: 'Admin', email: 'admin@tiwlo.com', role: 'admin' }));
+
+  let capturedFeedMessage = '';
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    if (urlStr.startsWith('https://graph.facebook.com/')) {
+      if (urlStr.includes('/feed')) {
+        capturedFeedMessage = String(init.body?.get('message') || '');
+        return new Response(
+          JSON.stringify({ error: { code: 200, message: '(#200) Permissions error' } }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ id: '515153998347749', name: 'Daily Bulletin', access_token: 'EAA-page' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return originalFetch(url, init);
+  };
+
+  const { server, baseUrl } = await startTestServer();
+  try {
+    const res = await fetch(`${baseUrl}/api/news/facebook/publish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        articleId: 'art-bn-1',
+        headline: 'ঢাকায় মেট্রোরেল সম্প্রসারণ শুরু',
+        section: 'National',
+        articleUrl: 'https://dailybulletin.site/article/story-bn-1'
+      })
+    });
+    assert.equal(res.status, 502);
+    const json = await res.json();
+    assert.equal(json.ok, false);
+    assert.ok(json.error.includes('(#200) Permissions error'));
+    assert.equal(capturedFeedMessage, '📰 【 ঢাকায় মেট্রোরেল সম্প্রসারণ শুরু 】\n\nMore info: https://dailybulletin.site/article/story-bn-1');
+    // Article remains published with preserved fbPostId and stored fbError
+    assert.equal(mem.tables.articles.length, 1);
+    assert.equal(json.article.fbPostId, '515153998347749_111');
+    assert.ok(json.article.fbError.includes('(#200) Permissions error'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    setNewsRouteAuthForTest(null);
+    setNewsDbTestExecutor(null);
+    server.close();
   }
 });
 

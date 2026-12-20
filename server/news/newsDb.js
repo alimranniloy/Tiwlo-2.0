@@ -7,6 +7,7 @@ const { Pool, Client } = pg;
 export const DEFAULT_NEWS_DOMAIN = 'dailybulletin.site';
 export const DEFAULT_NEWS_SITE_NAME = 'Daily Bulletin';
 export const DEFAULT_NEWS_THEME = 'daily-bulletin';
+export const DEFAULT_FB_CAPTION_TEMPLATE = '📰 【 {headline} 】\n\nMore info: {url}';
 
 const DOMAIN_HOSTNAME_REGEX =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -78,7 +79,9 @@ export function getNewsPool() {
       connectionString: getNewsDatabaseUrl(),
       max: 15,
       idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 5_000
+      connectionTimeoutMillis: 5_000,
+      statement_timeout: 15_000,
+      query_timeout: 15_000
     });
     newsPool.on('error', (err) => {
       console.warn('⚠️ News PostgreSQL Pool Error:', err?.message || err);
@@ -391,13 +394,9 @@ export async function initNewsSchema() {
         page_id TEXT NOT NULL DEFAULT '',
         page_link TEXT NOT NULL DEFAULT '',
         page_access_token TEXT NOT NULL DEFAULT '',
-        caption_template TEXT NOT NULL DEFAULT '📰 {headline}
+        caption_template TEXT NOT NULL DEFAULT '📰 【 {headline} 】
 
-{summary}
-
-Full story & updates → {url}
-
-#{category} #DailyBulletin #News',
+More info: {url}',
         default_card_template VARCHAR(64) NOT NULL DEFAULT 'gradient-mint',
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
@@ -434,6 +433,14 @@ Full story & updates → {url}
 
     await queryNews(
       `INSERT INTO news_autopost_config (id, enabled) VALUES ('default', FALSE) ON CONFLICT (id) DO NOTHING`
+    );
+    await queryNews(
+      `UPDATE news_autopost_config
+       SET caption_template = $1,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = 'default'
+         AND (caption_template LIKE '%{summary}%#{category}%' OR TRIM(caption_template) = '')`,
+      [DEFAULT_FB_CAPTION_TEMPLATE]
     );
 
     const { rows: existingCats } = await queryNews(`SELECT COUNT(*)::int AS cnt FROM news_categories`);

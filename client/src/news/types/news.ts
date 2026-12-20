@@ -149,6 +149,9 @@ export interface Article {
   cardSpeaker?: string;
   cardUrl?: string;
   folderBucket?: string;
+  fbPostId?: string;
+  fbPostedAt?: string;
+  fbError?: string;
 }
 
 export interface MarketMetric {

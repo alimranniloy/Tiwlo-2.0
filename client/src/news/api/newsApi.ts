@@ -209,7 +209,16 @@ export async function testFacebookConnectionApi(): Promise<{ ok: boolean; pageId
   return apiJson('/api/news/facebook/test', { method: 'POST' });
 }
 
-export async function publishFacebookCardApi(payload: Record<string, unknown>): Promise<{ ok: boolean; fbPostId?: string; fbUrl?: string; message?: string; entry?: AutoPostLogEntry }> {
+export async function publishFacebookCardApi(payload: Record<string, unknown>): Promise<{
+  ok: boolean;
+  fbPostId?: string;
+  fbCommentId?: string;
+  fbUrl?: string;
+  message?: string;
+  error?: string;
+  entry?: AutoPostLogEntry;
+  article?: Article;
+}> {
   return apiJson('/api/news/facebook/publish', {
     method: 'POST',
     body: JSON.stringify(payload),

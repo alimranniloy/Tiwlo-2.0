@@ -903,15 +903,22 @@ export function PostEditorPage({
                 />
                 <span>Show in Breaking News Bar</span>
               </label>
-              <label className="flex cursor-pointer items-center gap-2.5">
+              <label className="flex cursor-pointer items-start gap-2.5">
                 <input
                   type="checkbox"
                   checked={autoPostNow}
                   onChange={(e) => setAutoPostNow(e.target.checked)}
-                  className="h-4 w-4 accent-[#790026]"
+                  className="mt-0.5 h-4 w-4 accent-[#790026]"
                 />
-                <span className="font-medium text-bulletin">
-                  Auto-Post Card to Facebook
+                <span>
+                  <span className="block font-medium text-bulletin">
+                    Auto-Post Card to Facebook
+                  </span>
+                  {initialArticle && (
+                    <span className="block text-[11px] text-ink-muted">
+                      Unchecked when editing so photo or copy updates do not repost to Facebook.
+                    </span>
+                  )}
                 </span>
               </label>
             </div>

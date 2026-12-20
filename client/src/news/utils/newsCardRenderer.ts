@@ -64,12 +64,15 @@ export function buildArticleShareUrl(
   if (manual && /^https?:\/\//i.test(manual)) {
     return manual;
   }
-  const slug = slugifyForCardUrl(slugOrHeadline) || 'latest-news';
+  const raw = String(slugOrHeadline || '').trim();
+  const slug = /^[a-z0-9-]+$/i.test(raw)
+    ? raw
+    : slugifyForCardUrl(raw) || 'latest-news';
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'https://dailybulletin.site';
-  return `${origin}/?article=${encodeURIComponent(slug)}`;
+  return `${origin}/article/${encodeURIComponent(slug)}`;
 }
 
 /**

@@ -727,6 +727,8 @@ export default function NewsPortalApp({
         <AdminDashboard
           adminUsername={viewer.name}
           initialPage={deskTab}
+          loadError={loadError}
+          onRetryLoad={() => loadPortalData()}
           onPageChange={(tab) => {
             setDeskTab(tab);
             pushNewsRoute(tab === 'overview' ? '/desk' : `/desk/${tab}`);
@@ -969,8 +971,15 @@ export default function NewsPortalApp({
             </div>
 
             {loadError && (
-              <div className="mt-4 border border-bulletin-rule bg-bulletin-tint px-4 py-3 text-xs text-bulletin">
-                {loadError}
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border border-bulletin-rule bg-bulletin-tint px-4 py-3 text-xs text-bulletin">
+                <span>{loadError}</span>
+                <button
+                  type="button"
+                  onClick={() => loadPortalData()}
+                  className="cursor-pointer bg-bulletin px-3 py-1 font-semibold text-white hover:bg-bulletin-dark"
+                >
+                  Retry Loading
+                </button>
               </div>
             )}
 
@@ -1032,6 +1041,27 @@ export default function NewsPortalApp({
               <div className="py-24 text-center font-serif text-sm text-ink-muted">
                 Loading {settings.siteName} live edition…
               </div>
+            ) : loadError && publishedArticles.length === 0 ? (
+              <section className="py-12">
+                <div className="double-rule-top mx-auto max-w-2xl border border-bulletin-rule bg-paper-soft px-6 py-12 text-center">
+                  <div className="text-xs font-semibold tracking-wider text-bulletin">
+                    EDITORIAL FEED TEMPORARILY UNAVAILABLE
+                  </div>
+                  <h1 className="mt-2 font-display text-2xl font-bold text-ink">
+                    Unable to Load Articles Right Now
+                  </h1>
+                  <p className="mt-2 font-serif text-sm text-ink-secondary">
+                    {loadError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => loadPortalData()}
+                    className="mt-6 cursor-pointer bg-bulletin px-5 py-2.5 text-sm font-semibold text-white hover:bg-bulletin-dark"
+                  >
+                    Retry Loading Edition
+                  </button>
+                </div>
+              </section>
             ) : viewingSaved || activeSection !== 'Home' ? (
               <section className="py-8 lg:py-10">
                 <div className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b-2 border-bulletin pb-4">

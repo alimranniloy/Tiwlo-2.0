@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import {
   createNewsId,
+  DEFAULT_FB_CAPTION_TEMPLATE,
   getCachedNewsSiteSettings,
   getNewsSiteSettings,
   initNewsSchema,
@@ -242,6 +243,107 @@ function buildFbAppSecretProof(accessToken, appSecret) {
   return crypto.createHmac('sha256', secret).update(token).digest('hex');
 }
 
+function formatFbGraphError(data, fallback = 'Facebook Graph API request failed.') {
+  const err = data?.error;
+  if (!err || typeof err !== 'object') return fallback;
+  const codePart = err.code !== undefined ? `(#${err.code}) ` : '';
+  const msg = String(err.error_user_msg || err.message || fallback).trim();
+  return msg.startsWith('(') ? msg : `${codePart}${msg}`;
+}
+
+function buildFacebookPostMessage({ templateStr, headline, deck, section, formattedDate, targetUrl, customCaption }) {
+  const rawCustom = String(customCaption || '').trim();
+  if (rawCustom) return rawCustom;
+  const effectiveTemplate = String(templateStr || '').trim() || DEFAULT_FB_CAPTION_TEMPLATE;
+  let rendered = effectiveTemplate
+    .replaceAll('{headline}', String(headline || '').trim())
+    .replaceAll('{deck}', String(deck || '').trim())
+    .replaceAll('{summary}', String(deck || '').trim())
+    .replaceAll('{date}', formattedDate)
+    .replaceAll('{url}', targetUrl)
+    .replaceAll('{category}', String(section || 'News').replace(/\s+/g, ''));
+  if (targetUrl && !rendered.includes(targetUrl)) {
+    rendered = `${rendered.trim()}\n\nMore info: ${targetUrl}`;
+  }
+  return rendered.trim();
+}
+
+function buildFacebookMoreInfoComment(targetUrl) {
+  const cleanUrl = String(targetUrl || '').trim();
+  return cleanUrl ? `More info: ${cleanUrl}` : '';
+}
+
+/**
+ * Resolves a true Page Access Token for `cfg.page_id` from either an existing
+ * Page token or a System User / User token with `pages_manage_posts` + `pages_show_list`.
+ */
+async function resolveFacebookPageAccessToken(cfg) {
+  const storedToken = String(cfg?.page_access_token || '').trim();
+  const appSecret = String(cfg?.app_secret || '').trim();
+  const targetPageId = String(cfg?.page_id || '').trim();
+  const storedProof = buildFbAppSecretProof(storedToken, appSecret);
+
+  const pageQuery = new URLSearchParams({
+    fields: 'id,name,link,access_token',
+    access_token: storedToken
+  });
+  if (storedProof) pageQuery.set('appsecret_proof', storedProof);
+
+  const pageRes = await fetch(
+    `https://graph.facebook.com/v21.0/${encodeURIComponent(targetPageId)}?${pageQuery.toString()}`
+  );
+  const pageData = await pageRes.json();
+  if (!pageRes.ok || pageData?.error) {
+    throw new Error(formatFbGraphError(pageData, 'Facebook Graph API rejected the configured Page or token.'));
+  }
+
+  let resolvedToken = typeof pageData.access_token === 'string' && pageData.access_token.trim()
+    ? pageData.access_token.trim()
+    : '';
+
+  if (!resolvedToken) {
+    const accountsQuery = new URLSearchParams({
+      fields: 'id,name,link,access_token',
+      access_token: storedToken
+    });
+    if (storedProof) accountsQuery.set('appsecret_proof', storedProof);
+    const accRes = await fetch(`https://graph.facebook.com/v21.0/me/accounts?${accountsQuery.toString()}`).catch(() => null);
+    if (accRes?.ok) {
+      const accData = await accRes.json().catch(() => null);
+      const matched = Array.isArray(accData?.data)
+        ? accData.data.find((item) => String(item?.id || '') === targetPageId && item?.access_token)
+        : null;
+      if (matched?.access_token) {
+        resolvedToken = String(matched.access_token).trim();
+      }
+    }
+  }
+
+  if (!resolvedToken) {
+    const meQuery = new URLSearchParams({ fields: 'id,name', access_token: storedToken });
+    if (storedProof) meQuery.set('appsecret_proof', storedProof);
+    const meRes = await fetch(`https://graph.facebook.com/v21.0/me?${meQuery.toString()}`).catch(() => null);
+    const meData = meRes ? await meRes.json().catch(() => null) : null;
+    if (String(meData?.id || '') === targetPageId) {
+      resolvedToken = storedToken;
+    } else if (meData?.id && String(meData.id) !== targetPageId) {
+      throw new Error(
+        `Configured token belongs to "${meData.name || meData.id}" (${meData.id}) and did not yield a Page Access Token for Page ${targetPageId}. Grant pages_manage_posts & pages_show_list or paste the Page Access Token directly.`
+      );
+    } else {
+      resolvedToken = storedToken;
+    }
+  }
+
+  return {
+    pageId: pageData.id || targetPageId,
+    pageName: pageData.name || '',
+    pageLink: pageData.link || '',
+    pageToken: resolvedToken,
+    pageProof: buildFbAppSecretProof(resolvedToken, appSecret)
+  };
+}
+
 function mapFbLogRow(row) {
   const ok = Boolean(row?.ok);
   const template = String(row?.template || '');
@@ -367,7 +469,7 @@ router.get('/bootstrap', async (req, res) => {
       isAdmin
         ? `SELECT * FROM news_reporters ORDER BY created_at DESC`
         : `SELECT * FROM news_reporters WHERE status = 'approved' OR ($1 <> '' AND user_id = $1) ORDER BY created_at DESC`,
-      [activeUser?.id ? String(activeUser.id) : '']
+      isAdmin ? [] : [activeUser?.id ? String(activeUser.id) : '']
     ),
     queryNews(
       isAdmin
@@ -898,7 +1000,7 @@ router.get('/reporters', async (req, res) => {
     isAdmin
       ? `SELECT * FROM news_reporters ORDER BY created_at DESC`
       : `SELECT * FROM news_reporters WHERE status = 'approved' OR ($1 <> '' AND user_id = $1) ORDER BY created_at DESC`,
-    [activeUser?.id ? String(activeUser.id) : '']
+    isAdmin ? [] : [activeUser?.id ? String(activeUser.id) : '']
   );
   res.json({
     reporters: rows.map((r) =>
@@ -1471,31 +1573,16 @@ router.post('/facebook/test', ensureAdminMiddleware, async (_req, res) => {
     });
   }
   try {
-    const queryParams = new URLSearchParams({
-      fields: 'id,name,link',
-      access_token: cfg.page_access_token
-    });
-    const proof = buildFbAppSecretProof(cfg.page_access_token, cfg.app_secret);
-    if (proof) queryParams.set('appsecret_proof', proof);
-
-    const graphUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.page_id)}?${queryParams.toString()}`;
-    const fbRes = await fetch(graphUrl);
-    const data = await fbRes.json();
-    if (!fbRes.ok || data.error) {
-      return res.json({
-        ok: false,
-        message: data?.error?.error_user_msg || data?.error?.message || 'Facebook Graph API rejected the Page token.'
-      });
-    }
+    const resolved = await resolveFacebookPageAccessToken(cfg);
     return res.json({
       ok: true,
-      pageId: data.id,
-      pageName: data.name,
-      pageLink: data.link || '',
-      message: `Connected to Facebook Page "${data.name}" (ID: ${data.id}).`
+      pageId: resolved.pageId,
+      pageName: resolved.pageName,
+      pageLink: resolved.pageLink,
+      message: `Connected to Facebook Page "${resolved.pageName}" (ID: ${resolved.pageId}) — Page posting & auto-comment ready.`
     });
   } catch (err) {
-    return res.json({ ok: false, message: `Could not reach Facebook Graph API: ${err.message}` });
+    return res.json({ ok: false, message: err?.message || 'Could not reach Facebook Graph API.' });
   }
 });
 
@@ -1516,15 +1603,15 @@ router.post('/facebook/publish', ensureAdminMiddleware, async (req, res) => {
   const formattedDate =
     String(date || '').trim() ||
     new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-  const templateStr = String(cfg.caption_template || '{headline}\n\n{deck}\n\n{url}');
-  const renderedCaption = templateStr
-    .replaceAll('{headline}', String(headline || ''))
-    .replaceAll('{deck}', String(deck || ''))
-    .replaceAll('{summary}', String(deck || ''))
-    .replaceAll('{date}', formattedDate)
-    .replaceAll('{url}', targetUrl)
-    .replaceAll('{category}', String(section || 'News').replace(/\s+/g, ''));
-  const message = String(caption || '').trim() || renderedCaption;
+  const message = buildFacebookPostMessage({
+    templateStr: cfg.caption_template,
+    headline,
+    deck,
+    section,
+    formattedDate,
+    targetUrl,
+    customCaption: caption
+  });
 
   let publishedCardUrl = '';
   let cardBuffer = null;
@@ -1533,9 +1620,13 @@ router.post('/facebook/publish', ensureAdminMiddleware, async (req, res) => {
   let resultOk = false;
   let resultMsg = '';
   let fbPostId = '';
-  const proof = buildFbAppSecretProof(cfg.page_access_token, cfg.app_secret);
+  let fbCommentId = '';
 
   try {
+    const resolved = await resolveFacebookPageAccessToken(cfg);
+    const pageToken = resolved.pageToken;
+    const proof = resolved.pageProof;
+
     const rawDataUrl = String(cardImageDataUrl || '').trim();
     if (rawDataUrl.startsWith('data:')) {
       const match = /^data:([a-z0-9.+\-\/]+);base64,(.+)$/i.exec(rawDataUrl);
@@ -1557,27 +1648,27 @@ router.post('/facebook/publish', ensureAdminMiddleware, async (req, res) => {
 
     let fbRes;
     if (cardBuffer && cardBuffer.length > 0) {
-      const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.page_id)}/photos`;
+      const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(resolved.pageId)}/photos`;
       const formData = new FormData();
-      formData.append('access_token', cfg.page_access_token);
+      formData.append('access_token', pageToken);
       if (proof) formData.append('appsecret_proof', proof);
       formData.append('caption', message);
       formData.append('published', 'true');
       formData.append('source', new Blob([cardBuffer], { type: cardMime }), `daily-bulletin-card.${cardExt}`);
       fbRes = await fetch(endpoint, { method: 'POST', body: formData });
     } else if (publishedCardUrl) {
-      const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.page_id)}/photos`;
+      const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(resolved.pageId)}/photos`;
       const params = new URLSearchParams({
-        access_token: cfg.page_access_token,
+        access_token: pageToken,
         url: publishedCardUrl,
         caption: message
       });
       if (proof) params.set('appsecret_proof', proof);
       fbRes = await fetch(endpoint, { method: 'POST', body: params });
     } else {
-      const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.page_id)}/feed`;
+      const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(resolved.pageId)}/feed`;
       const params = new URLSearchParams({
-        access_token: cfg.page_access_token,
+        access_token: pageToken,
         message
       });
       if (/^https?:\/\//i.test(targetUrl) && !/localhost|127\.0\.0\.1/i.test(targetUrl)) {
@@ -1590,11 +1681,33 @@ router.post('/facebook/publish', ensureAdminMiddleware, async (req, res) => {
     const data = await fbRes.json();
     if (!fbRes.ok || data.error) {
       resultOk = false;
-      resultMsg = data?.error?.error_user_msg || data?.error?.message || 'Facebook Graph API publish failed.';
+      resultMsg = formatFbGraphError(data, 'Facebook Graph API publish failed.');
     } else {
       resultOk = true;
       fbPostId = String(data.post_id || data.id || '');
-      resultMsg = `Published to Facebook Page (${fbPostId}).`;
+      let commentNote = '';
+      const commentBody = buildFacebookMoreInfoComment(targetUrl);
+      if (fbPostId && commentBody) {
+        try {
+          const commentEndpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(fbPostId)}/comments`;
+          const commentParams = new URLSearchParams({
+            access_token: pageToken,
+            message: commentBody
+          });
+          if (proof) commentParams.set('appsecret_proof', proof);
+          const commentRes = await fetch(commentEndpoint, { method: 'POST', body: commentParams });
+          const commentData = await commentRes.json().catch(() => ({}));
+          if (commentRes.ok && !commentData?.error && commentData?.id) {
+            fbCommentId = String(commentData.id);
+            commentNote = ' + More info link auto-comment posted.';
+          } else {
+            commentNote = ` (Post live, comment notice: ${formatFbGraphError(commentData, `HTTP ${commentRes.status}`)})`;
+          }
+        } catch (commentErr) {
+          commentNote = ` (Post live, comment notice: ${commentErr?.message || 'Comment failed'})`;
+        }
+      }
+      resultMsg = `Published to Facebook Page (${fbPostId}).${commentNote}`;
     }
   } catch (err) {
     resultOk = false;
@@ -1609,11 +1722,18 @@ router.post('/facebook/publish', ensureAdminMiddleware, async (req, res) => {
     [logId, String(articleId || ''), String(headline || ''), String(cardTemplate || ''), resultOk, resultMsg, fbPostId]
   );
 
+  let updatedArticle = null;
   if (articleId) {
-    await queryNews(
-      `UPDATE news_articles SET fb_post_id = $2, fb_posted_at = CASE WHEN $4 THEN CURRENT_TIMESTAMP ELSE fb_posted_at END, fb_error = $3 WHERE id = $1`,
+    const { rows: artUpd } = await queryNews(
+      `UPDATE news_articles
+       SET fb_post_id = CASE WHEN $4 THEN $2 ELSE fb_post_id END,
+           fb_posted_at = CASE WHEN $4 THEN CURRENT_TIMESTAMP ELSE fb_posted_at END,
+           fb_error = $3
+       WHERE id = $1
+       RETURNING *`,
       [String(articleId), fbPostId, resultOk ? '' : resultMsg, resultOk]
     );
+    if (artUpd[0]) updatedArticle = mapArticleRow(artUpd[0]);
   }
 
   const entry = insertedLogs[0]
@@ -1629,13 +1749,23 @@ router.post('/facebook/publish', ensureAdminMiddleware, async (req, res) => {
         created_at: new Date().toISOString()
       });
 
-  if (!resultOk) return res.status(502).json({ ok: false, error: resultMsg, message: resultMsg, entry });
+  if (!resultOk) {
+    return res.status(502).json({
+      ok: false,
+      error: resultMsg,
+      message: resultMsg,
+      entry,
+      ...(updatedArticle ? { article: updatedArticle } : {})
+    });
+  }
   return res.json({
     ok: true,
     fbPostId,
+    fbCommentId: fbCommentId || undefined,
     fbUrl: fbPostId ? `https://www.facebook.com/${fbPostId}` : undefined,
     message: resultMsg,
-    entry
+    entry,
+    ...(updatedArticle ? { article: updatedArticle } : {})
   });
 });
 

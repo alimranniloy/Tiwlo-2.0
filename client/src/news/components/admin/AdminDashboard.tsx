@@ -14,6 +14,7 @@ import {
   PenSquare,
   Plus,
   Radio,
+  RefreshCw,
   Search,
   Settings,
   Share2,
@@ -65,6 +66,8 @@ interface AdminDashboardProps {
   adminUsername: string;
   initialPage?: AdminPage;
   onPageChange?: (page: AdminPage) => void;
+  loadError?: string;
+  onRetryLoad?: () => void;
   articles: Article[];
   categories: CategoryItem[];
   mediaLibrary: MediaAsset[];
@@ -93,7 +96,7 @@ const DEFAULT_FB_PUBLIC: FacebookPublicConfig = {
   appId: '',
   pageId: '',
   pageLink: '',
-  captionTemplate: '{headline}\n\n{deck}\n\nRead full coverage at Daily Bulletin ({category}).',
+  captionTemplate: '📰 【 {headline} 】\n\nMore info: {url}',
   defaultCardTemplate: 'gradient-mint',
   hasAppSecret: false,
   hasAccessToken: false,
@@ -119,6 +122,8 @@ export function AdminDashboard({
   adminUsername,
   initialPage = 'overview',
   onPageChange,
+  loadError = '',
+  onRetryLoad,
   articles,
   categories,
   mediaLibrary,
@@ -165,6 +170,7 @@ export function AdminDashboard({
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [refreshingReporters, setRefreshingReporters] = useState(false);
+  const [retryingFbId, setRetryingFbId] = useState<string | null>(null);
 
   // Local draft editors for Poll & Settings before persisting to PostgreSQL
   const [draftPoll, setDraftPoll] = useState<PollData>(
@@ -265,6 +271,99 @@ export function AdminDashboard({
     });
   }, [articles, postCatFilter, postSearch]);
 
+  const dispatchFacebookForArticle = async (target: Article, currentArticles: Article[] = articles) => {
+    const chosenTemplate = normalizeCardTemplate(target.cardTemplate || defaultCardTemplate);
+    const cleanDomain = (settings.siteDomain || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const baseDomain = cleanDomain ? `https://${cleanDomain}` : window.location.origin;
+    const articleUrl = target.cardUrl || `${baseDomain}/article/${encodeURIComponent(target.slug)}`;
+    try {
+      const cardImageDataUrl = await renderNewsCardDataUrl({
+        template: chosenTemplate,
+        headline: target.headline,
+        deck: target.deck,
+        category: target.section,
+        date: target.publishedAt,
+        author: target.author,
+        kicker: target.kicker,
+        imageUrl: target.imageUrl,
+        highlightText: target.cardHighlight,
+        quoteText: target.cardQuote || target.pullQuote,
+        speakerName: target.cardSpeaker || target.author,
+        articleSlug: target.slug,
+        articleUrl,
+        purpose: 'facebook',
+      });
+      const data = await publishFacebookCardApi({
+        articleId: target.id,
+        headline: target.headline,
+        deck: target.deck,
+        section: target.section,
+        date: target.publishedAt,
+        articleUrl,
+        cardTemplate: chosenTemplate,
+        cardImageDataUrl,
+      });
+      if (data.entry) {
+        setFbLogs((prev) => [data.entry!, ...prev]);
+      } else if (data.message) {
+        setFbLogs((prev) => [
+          {
+            id: `fblog-${Date.now()}`,
+            articleId: target.id,
+            headline: target.headline,
+            template: chosenTemplate,
+            cardTemplate: chosenTemplate,
+            ok: Boolean(data.ok),
+            status: data.ok ? 'published' : 'error',
+            message: data.message || '',
+            fbPostId: data.fbPostId,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+      }
+      const nextArticle: Article = data.article
+        ? { ...target, ...data.article }
+        : {
+            ...target,
+            fbPostId: data.fbPostId ?? target.fbPostId,
+            fbPostedAt: data.ok ? new Date().toISOString() : target.fbPostedAt,
+            fbError: data.ok ? '' : (data.error || data.message || ''),
+          };
+      onArticlesChange(currentArticles.map((a) => (a.id === target.id ? nextArticle : a)));
+      return { ok: Boolean(data.ok), message: data.message || 'Facebook post dispatched.' };
+    } catch (fbErr) {
+      const errMsg = fbErr instanceof Error ? fbErr.message : 'Facebook auto-post could not complete.';
+      const nextArticle: Article = { ...target, fbError: errMsg };
+      onArticlesChange(currentArticles.map((a) => (a.id === target.id ? nextArticle : a)));
+      setFbLogs((prev) => [
+        {
+          id: `fblog-${Date.now()}`,
+          articleId: target.id,
+          headline: target.headline,
+          template: chosenTemplate,
+          cardTemplate: chosenTemplate,
+          ok: false,
+          status: 'error',
+          message: errMsg,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      return { ok: false, message: errMsg };
+    }
+  };
+
+  const handleRetryFacebookPost = async (target: Article) => {
+    setRetryingFbId(target.id);
+    try {
+      const res = await dispatchFacebookForArticle(target, articles);
+      showToast(res.ok ? res.message : `Facebook Auto-Post failed: ${res.message}`);
+    } finally {
+      setRetryingFbId(null);
+    }
+  };
+
   const handleSaveArticle = async (saved: Article, triggerAutoPost: boolean) => {
     const exists = Boolean(saved.id) && articles.some((a) => a.id === saved.id);
     try {
@@ -285,62 +384,12 @@ export function AdminDashboard({
       onArticlesChange(updated);
 
       if (triggerAutoPost) {
-        try {
-          const chosenTemplate = normalizeCardTemplate(persisted.cardTemplate || defaultCardTemplate);
-          const cardImageDataUrl = await renderNewsCardDataUrl({
-            template: chosenTemplate,
-            headline: persisted.headline,
-            deck: persisted.deck,
-            category: persisted.section,
-            date: persisted.publishedAt,
-            author: persisted.author,
-            kicker: persisted.kicker,
-            imageUrl: persisted.imageUrl,
-            highlightText: persisted.cardHighlight,
-            quoteText: persisted.cardQuote || persisted.pullQuote,
-            speakerName: persisted.cardSpeaker || persisted.author,
-            articleSlug: persisted.slug,
-            articleUrl: persisted.cardUrl,
-            purpose: 'facebook',
-          });
-          const articleUrl = persisted.cardUrl || `${window.location.origin}/article/${encodeURIComponent(persisted.slug)}`;
-          const data = await publishFacebookCardApi({
-            articleId: persisted.id,
-            headline: persisted.headline,
-            deck: persisted.deck,
-            section: persisted.section,
-            date: persisted.publishedAt,
-            articleUrl,
-            cardTemplate: chosenTemplate,
-            cardImageDataUrl,
-          });
-          if (data.entry) {
-            setFbLogs((prev) => [data.entry!, ...prev]);
-          } else if (data.message) {
-            setFbLogs((prev) => [
-              {
-                id: `fblog-${Date.now()}`,
-                articleId: persisted.id,
-                headline: persisted.headline,
-                template: chosenTemplate,
-                cardTemplate: chosenTemplate,
-                ok: Boolean(data.ok),
-                status: data.ok ? 'published' : 'error',
-                message: data.message || '',
-                fbPostId: data.fbPostId,
-                createdAt: new Date().toISOString(),
-              },
-              ...prev,
-            ]);
-          }
-          showToast(data.message || 'Article saved & Facebook card dispatched.');
-        } catch (fbErr) {
-          showToast(
-            fbErr instanceof Error
-              ? `Article saved. Facebook Auto-Post: ${fbErr.message}`
-              : 'Article saved. Facebook auto-post could not complete.',
-          );
-        }
+        const fbRes = await dispatchFacebookForArticle(persisted, updated);
+        showToast(
+          fbRes.ok
+            ? fbRes.message || 'Article saved & Facebook card dispatched.'
+            : `Article saved live. Facebook Auto-Post: ${fbRes.message}`,
+        );
       } else {
         showToast(exists ? 'Article updated and published.' : 'New dispatch published live.');
       }
@@ -690,6 +739,27 @@ export function AdminDashboard({
         )}
 
         <main className="mx-auto w-full max-w-[1220px] flex-1 p-4 sm:p-6 lg:p-8">
+          {loadError && (
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border border-bulletin bg-bulletin-tint px-5 py-4 text-sm">
+              <div>
+                <div className="font-bold text-bulletin">Newsroom Data Load Error</div>
+                <div className="mt-0.5 text-xs text-ink-secondary">
+                  {loadError} Do not republish existing stories until data reloads.
+                </div>
+              </div>
+              {onRetryLoad && (
+                <button
+                  type="button"
+                  onClick={onRetryLoad}
+                  className="inline-flex cursor-pointer items-center gap-1.5 bg-bulletin px-4 py-2 text-xs font-semibold text-white hover:bg-bulletin-dark"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Retry Loading</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* 1. OVERVIEW */}
           {activePage === 'overview' && (
             <div className="space-y-8">
@@ -729,23 +799,23 @@ export function AdminDashboard({
                 <div className="border border-rule bg-white p-5">
                   <div className="text-xs font-medium text-ink-muted">Total Articles</div>
                   <div className="mt-2 font-display text-3xl font-bold text-ink tabular-nums">
-                    {articles.length}
+                    {loadError && articles.length === 0 ? '—' : articles.length}
                   </div>
                   <div className="mt-1 text-xs text-ink-muted tabular-nums">
-                    {publishedCount} published
+                    {loadError && articles.length === 0 ? 'Load failed — retry above' : `${publishedCount} published`}
                   </div>
                 </div>
                 <div className="border border-rule bg-white p-5">
                   <div className="text-xs font-medium text-ink-muted">Total Reads</div>
                   <div className="mt-2 font-display text-3xl font-bold text-bulletin tabular-nums">
-                    {totalViews.toLocaleString()}
+                    {loadError && articles.length === 0 ? '—' : totalViews.toLocaleString()}
                   </div>
                   <div className="mt-1 text-xs text-ink-muted">Across all sections</div>
                 </div>
                 <div className="border border-rule bg-white p-5">
                   <div className="text-xs font-medium text-ink-muted">Categories</div>
                   <div className="mt-2 font-display text-3xl font-bold text-ink tabular-nums">
-                    {categories.length}
+                    {loadError && categories.length === 0 ? '—' : categories.length}
                   </div>
                   <div className="mt-1 text-xs text-ink-muted">
                     {pendingCommentsCount} comments pending
@@ -889,12 +959,27 @@ export function AdminDashboard({
                       <th className="px-4 py-3 font-semibold">Story</th>
                       <th className="px-4 py-3 font-semibold">Category</th>
                       <th className="px-4 py-3 font-semibold">Status</th>
+                      <th className="px-4 py-3 font-semibold">Facebook</th>
                       <th className="px-4 py-3 font-semibold">Flags</th>
                       <th className="px-4 py-3 font-semibold text-right">Reads</th>
                       <th className="px-4 py-3 font-semibold text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-rule">
+                    {loadError && filteredPosts.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-sm text-bulletin">
+                          Could not load articles from server ({loadError}). Use Retry Loading above before editing or posting.
+                        </td>
+                      </tr>
+                    )}
+                    {!loadError && filteredPosts.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-xs text-ink-muted">
+                          No matching articles found.
+                        </td>
+                      </tr>
+                    )}
                     {filteredPosts.map((art) => (
                       <tr key={art.id} className="hover:bg-paper-soft/50">
                         <td className="px-4 py-3.5">
@@ -933,6 +1018,55 @@ export function AdminDashboard({
                           >
                             {(art.status || 'published') === 'published' ? 'Published' : 'Draft'}
                           </button>
+                        </td>
+                        <td className="px-4 py-3.5 text-xs">
+                          <div className="flex flex-col items-start gap-1">
+                            {art.fbPostId ? (
+                              <a
+                                href={`https://www.facebook.com/${art.fbPostId}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline"
+                                title={`Facebook Post ID: ${art.fbPostId}`}
+                              >
+                                <span>Posted ✓</span>
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            ) : art.fbError ? (
+                              <span
+                                className="max-w-[200px] truncate font-medium text-bulletin"
+                                title={art.fbError}
+                              >
+                                Failed: {art.fbError}
+                              </span>
+                            ) : (
+                              <span className="text-ink-muted">Not posted</span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={retryingFbId === art.id || !fbConfig.hasAccessToken}
+                              onClick={() => handleRetryFacebookPost(art)}
+                              className="inline-flex cursor-pointer items-center gap-1 border border-rule px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-bulletin hover:text-bulletin disabled:cursor-not-allowed disabled:opacity-50"
+                              title={
+                                !fbConfig.hasAccessToken
+                                  ? 'Configure Facebook Auto Post token first'
+                                  : 'Send card to Facebook with highlighted headline and auto-comment'
+                              }
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${retryingFbId === art.id ? 'animate-spin' : ''}`}
+                              />
+                              <span>
+                                {retryingFbId === art.id
+                                  ? 'Sending…'
+                                  : art.fbPostId
+                                    ? 'Repost to FB'
+                                    : art.fbError
+                                      ? 'Retry Facebook post'
+                                      : 'Post to FB'}
+                              </span>
+                            </button>
+                          </div>
                         </td>
                         <td className="whitespace-nowrap px-4 py-3.5 text-xs">
                           <div className="flex items-center gap-2">
