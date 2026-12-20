@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   BadgeCheck,
@@ -16,48 +16,64 @@ import { renderPressIdCardDataUrl } from '../utils/pressCardRenderer';
 
 interface VerifyReporterPageProps {
   reporters: ReporterProfile[];
+  initialPressId?: string;
+  onPressIdLookup?: (pressId: string) => void;
   onOpenProfile: (reporter: ReporterProfile) => void;
   onBack: () => void;
 }
 
 export function VerifyReporterPage({
   reporters,
+  initialPressId = '',
+  onPressIdLookup,
   onOpenProfile,
   onBack,
 }: VerifyReporterPageProps) {
-  const [queryId, setQueryId] = useState('');
-  const [searched, setSearched] = useState(false);
+  const [queryId, setQueryId] = useState(initialPressId);
+  const [searched, setSearched] = useState(Boolean(initialPressId));
   const [result, setResult] = useState<ReporterProfile | null>(null);
   const [downloading, setDownloading] = useState(false);
 
-  const verifiedSampleIds = reporters
+  const verifiedDirectory = reporters
     .filter((r) => r.status === 'approved')
     .slice(0, 4);
 
-  const runSearch = async (raw: string) => {
-    const clean = raw.trim().toLowerCase();
-    setQueryId(raw);
-    setSearched(true);
-    if (!clean) {
-      setResult(null);
-      return;
-    }
-    try {
-      const data = await verifyReporterPressIdApi(raw.trim());
-      if (data?.reporter) {
-        setResult(data.reporter);
+  const runSearch = useCallback(
+    async (raw: string, syncUrl = true) => {
+      const clean = raw.trim().toLowerCase();
+      setQueryId(raw);
+      setSearched(true);
+      if (syncUrl && raw.trim()) {
+        onPressIdLookup?.(raw.trim());
+      }
+      if (!clean) {
+        setResult(null);
         return;
       }
-    } catch {
-      // Fallback to loaded approved correspondents list
+      try {
+        const data = await verifyReporterPressIdApi(raw.trim());
+        if (data?.reporter) {
+          setResult(data.reporter);
+          return;
+        }
+      } catch {
+        // Fallback to loaded approved correspondents list
+      }
+      const found = reporters.find(
+        (r) =>
+          r.pressId.toLowerCase() === clean ||
+          (r.handle && r.handle.toLowerCase() === clean.replace(/^@/, '')),
+      );
+      setResult(found || null);
+    },
+    [onPressIdLookup, reporters],
+  );
+
+  useEffect(() => {
+    if (initialPressId) {
+      runSearch(initialPressId, false);
     }
-    const found = reporters.find(
-      (r) =>
-        r.pressId.toLowerCase() === clean ||
-        (r.handle && r.handle.toLowerCase() === clean.replace(/^@/, '')),
-    );
-    setResult(found || null);
-  };
+  }, [initialPressId, runSearch]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,9 +115,7 @@ export function VerifyReporterPage({
             Verify Reporter & Press ID Card
           </h1>
           <p className="mx-auto mt-2 max-w-lg font-serif text-sm text-ink-secondary sm:text-base">
-            Enter an official Daily Bulletin Press ID Number (for example,{' '}
-            <strong className="font-mono text-ink">DBP-2026-101</strong>) to confirm a
-            journalist’s accreditation and view their published profile.
+            Enter an official Daily Bulletin Press ID number to confirm a correspondent’s accreditation and view their published dispatches.
           </p>
         </div>
 
@@ -112,7 +126,7 @@ export function VerifyReporterPage({
               type="text"
               value={queryId}
               onChange={(e) => setQueryId(e.target.value)}
-              placeholder="Enter Press ID (e.g. DBP-2026-101)"
+              placeholder="Enter official Press ID number"
               className="w-full border border-rule py-3 pl-10 pr-4 font-mono text-sm uppercase text-ink placeholder:font-sans placeholder:normal-case focus:border-bulletin focus:outline-none"
             />
           </div>
@@ -125,11 +139,11 @@ export function VerifyReporterPage({
           </button>
         </form>
 
-        {/* Quick example verified IDs */}
-        {verifiedSampleIds.length > 0 && (
+        {/* Active accredited correspondents quick directory */}
+        {verifiedDirectory.length > 0 && (
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs text-ink-muted">
             <span>Quick lookup:</span>
-            {verifiedSampleIds.map((rep) => (
+            {verifiedDirectory.map((rep) => (
               <button
                 key={rep.id}
                 type="button"

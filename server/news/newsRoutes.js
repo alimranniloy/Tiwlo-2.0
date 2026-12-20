@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import {
   createNewsId,
@@ -233,6 +234,32 @@ function mapMediaRow(row) {
   };
 }
 
+function buildFbAppSecretProof(accessToken, appSecret) {
+  const token = String(accessToken || '').trim();
+  const secret = String(appSecret || '').trim();
+  if (!token || !secret) return '';
+  return crypto.createHmac('sha256', secret).update(token).digest('hex');
+}
+
+function mapFbLogRow(row) {
+  const ok = Boolean(row?.ok);
+  const template = String(row?.template || '');
+  const fbPostId = String(row?.fb_post_id || '');
+  return {
+    id: row.id,
+    articleId: row.article_id || '',
+    headline: row.headline || '',
+    template,
+    cardTemplate: template,
+    ok,
+    status: ok ? 'published' : 'error',
+    message: row.message || '',
+    fbPostId: fbPostId || undefined,
+    fbUrl: fbPostId ? `https://www.facebook.com/${fbPostId}` : undefined,
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : ''
+  };
+}
+
 function maskFbConfig(row) {
   const secret = String(row?.app_secret || '');
   const token = String(row?.page_access_token || '');
@@ -388,16 +415,7 @@ router.get('/bootstrap', async (req, res) => {
     }));
     media = medRes.rows.map(mapMediaRow);
     fbConfig = maskFbConfig(fbRes.rows[0]);
-    fbLogs = logRes.rows.map((r) => ({
-      id: r.id,
-      articleId: r.article_id,
-      headline: r.headline,
-      template: r.template,
-      ok: Boolean(r.ok),
-      message: r.message,
-      fbPostId: r.fb_post_id || undefined,
-      createdAt: r.created_at ? new Date(r.created_at).toISOString() : ''
-    }));
+    fbLogs = logRes.rows.map(mapFbLogRow);
     uploadFolders = folderSummary;
   }
 
@@ -1329,8 +1347,11 @@ router.delete('/media/:id', ensureAdminMiddleware, async (req, res) => {
 // ---------------------------------------------------------------------------
 router.get('/facebook/config', ensureAdminMiddleware, async (_req, res) => {
   await initNewsSchema();
-  const { rows } = await queryNews(`SELECT * FROM news_autopost_config WHERE id = 'default' LIMIT 1`);
-  res.json({ config: maskFbConfig(rows[0]) });
+  const [{ rows }, { rows: logRows }] = await Promise.all([
+    queryNews(`SELECT * FROM news_autopost_config WHERE id = 'default' LIMIT 1`),
+    queryNews(`SELECT * FROM news_autopost_logs ORDER BY created_at DESC LIMIT 50`)
+  ]);
+  res.json({ config: maskFbConfig(rows[0]), logs: logRows.map(mapFbLogRow) });
 });
 
 router.put('/facebook/config', ensureAdminMiddleware, async (req, res) => {
@@ -1383,17 +1404,27 @@ router.post('/facebook/test', ensureAdminMiddleware, async (_req, res) => {
     });
   }
   try {
-    const graphUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.page_id)}?fields=id,name&access_token=${encodeURIComponent(cfg.page_access_token)}`;
+    const queryParams = new URLSearchParams({
+      fields: 'id,name,link',
+      access_token: cfg.page_access_token
+    });
+    const proof = buildFbAppSecretProof(cfg.page_access_token, cfg.app_secret);
+    if (proof) queryParams.set('appsecret_proof', proof);
+
+    const graphUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.page_id)}?${queryParams.toString()}`;
     const fbRes = await fetch(graphUrl);
     const data = await fbRes.json();
     if (!fbRes.ok || data.error) {
       return res.json({
         ok: false,
-        message: data?.error?.message || 'Facebook Graph API rejected the Page token.'
+        message: data?.error?.error_user_msg || data?.error?.message || 'Facebook Graph API rejected the Page token.'
       });
     }
     return res.json({
       ok: true,
+      pageId: data.id,
+      pageName: data.name,
+      pageLink: data.link || '',
       message: `Connected to Facebook Page "${data.name}" (ID: ${data.id}).`
     });
   } catch (err) {
@@ -1409,53 +1440,90 @@ router.post('/facebook/publish', ensureAdminMiddleware, async (req, res) => {
     return res.status(400).json({ error: 'Facebook Page ID and Page Access Token must be configured first.' });
   }
 
-  const { articleId, headline, deck, section, cardImageDataUrl, articleUrl, cardTemplate } = req.body || {};
+  const { articleId, headline, deck, section, cardImageDataUrl, articleUrl, cardTemplate, caption, date } = req.body || {};
   const settings = await getNewsSiteSettings();
-  const targetUrl = String(articleUrl || '').trim() || `https://${settings.siteDomain}`;
-  const templateStr = String(cfg.caption_template || '{headline}\n\n{summary}\n\n{url}');
-  const message = templateStr
+  const fallbackSlug = slugifyText(headline, '');
+  const targetUrl =
+    String(articleUrl || '').trim() ||
+    (fallbackSlug ? `https://${settings.siteDomain}/article/${fallbackSlug}` : `https://${settings.siteDomain}`);
+  const formattedDate =
+    String(date || '').trim() ||
+    new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  const templateStr = String(cfg.caption_template || '{headline}\n\n{deck}\n\n{url}');
+  const renderedCaption = templateStr
     .replaceAll('{headline}', String(headline || ''))
+    .replaceAll('{deck}', String(deck || ''))
     .replaceAll('{summary}', String(deck || ''))
+    .replaceAll('{date}', formattedDate)
     .replaceAll('{url}', targetUrl)
     .replaceAll('{category}', String(section || 'News').replace(/\s+/g, ''));
+  const message = String(caption || '').trim() || renderedCaption;
 
   let publishedCardUrl = '';
+  let cardBuffer = null;
+  let cardMime = 'image/png';
+  let cardExt = 'png';
   let resultOk = false;
   let resultMsg = '';
   let fbPostId = '';
+  const proof = buildFbAppSecretProof(cfg.page_access_token, cfg.app_secret);
 
   try {
-    if (cardImageDataUrl && String(cardImageDataUrl).startsWith('data:')) {
+    const rawDataUrl = String(cardImageDataUrl || '').trim();
+    if (rawDataUrl.startsWith('data:')) {
+      const match = /^data:([a-z0-9.+\-\/]+);base64,(.+)$/i.exec(rawDataUrl);
+      if (match) {
+        cardMime = match[1].toLowerCase();
+        cardExt = cardMime.includes('jpeg') || cardMime.includes('jpg') ? 'jpg' : cardMime.includes('webp') ? 'webp' : 'png';
+        cardBuffer = Buffer.from(match[2], 'base64');
+      }
       const savedCard = await storeNewsUpload({
         folder: 'media',
         section: String(section || 'social'),
         articleId: String(articleId || ''),
         name: `social-card-${slugifyText(headline, 'card')}`,
-        dataUrl: cardImageDataUrl,
+        dataUrl: rawDataUrl,
         source: 'social_card'
       });
       publishedCardUrl = `https://${settings.siteDomain}${savedCard.url}`;
     }
 
-    const endpoint = publishedCardUrl
-      ? `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.page_id)}/photos`
-      : `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.page_id)}/feed`;
-    const params = new URLSearchParams({
-      access_token: cfg.page_access_token
-    });
-    if (publishedCardUrl) {
-      params.set('url', publishedCardUrl);
-      params.set('caption', message);
+    let fbRes;
+    if (cardBuffer && cardBuffer.length > 0) {
+      const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.page_id)}/photos`;
+      const formData = new FormData();
+      formData.append('access_token', cfg.page_access_token);
+      if (proof) formData.append('appsecret_proof', proof);
+      formData.append('caption', message);
+      formData.append('published', 'true');
+      formData.append('source', new Blob([cardBuffer], { type: cardMime }), `daily-bulletin-card.${cardExt}`);
+      fbRes = await fetch(endpoint, { method: 'POST', body: formData });
+    } else if (publishedCardUrl) {
+      const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.page_id)}/photos`;
+      const params = new URLSearchParams({
+        access_token: cfg.page_access_token,
+        url: publishedCardUrl,
+        caption: message
+      });
+      if (proof) params.set('appsecret_proof', proof);
+      fbRes = await fetch(endpoint, { method: 'POST', body: params });
     } else {
-      params.set('message', message);
-      params.set('link', targetUrl);
+      const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.page_id)}/feed`;
+      const params = new URLSearchParams({
+        access_token: cfg.page_access_token,
+        message
+      });
+      if (/^https?:\/\//i.test(targetUrl) && !/localhost|127\.0\.0\.1/i.test(targetUrl)) {
+        params.set('link', targetUrl);
+      }
+      if (proof) params.set('appsecret_proof', proof);
+      fbRes = await fetch(endpoint, { method: 'POST', body: params });
     }
 
-    const fbRes = await fetch(endpoint, { method: 'POST', body: params });
     const data = await fbRes.json();
     if (!fbRes.ok || data.error) {
       resultOk = false;
-      resultMsg = data?.error?.message || 'Facebook Graph API publish failed.';
+      resultMsg = data?.error?.error_user_msg || data?.error?.message || 'Facebook Graph API publish failed.';
     } else {
       resultOk = true;
       fbPostId = String(data.post_id || data.id || '');
@@ -1466,10 +1534,12 @@ router.post('/facebook/publish', ensureAdminMiddleware, async (req, res) => {
     resultMsg = err?.message || 'Network error while posting to Facebook.';
   }
 
-  await queryNews(
+  const logId = createNewsId('fblog');
+  const { rows: insertedLogs } = await queryNews(
     `INSERT INTO news_autopost_logs (id, article_id, headline, template, ok, message, fb_post_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [createNewsId('fblog'), String(articleId || ''), String(headline || ''), String(cardTemplate || ''), resultOk, resultMsg, fbPostId]
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     RETURNING *`,
+    [logId, String(articleId || ''), String(headline || ''), String(cardTemplate || ''), resultOk, resultMsg, fbPostId]
   );
 
   if (articleId) {
@@ -1479,8 +1549,27 @@ router.post('/facebook/publish', ensureAdminMiddleware, async (req, res) => {
     );
   }
 
-  if (!resultOk) return res.status(502).json({ ok: false, error: resultMsg, message: resultMsg });
-  return res.json({ ok: true, fbPostId, message: resultMsg });
+  const entry = insertedLogs[0]
+    ? mapFbLogRow(insertedLogs[0])
+    : mapFbLogRow({
+        id: logId,
+        article_id: String(articleId || ''),
+        headline: String(headline || ''),
+        template: String(cardTemplate || ''),
+        ok: resultOk,
+        message: resultMsg,
+        fb_post_id: fbPostId,
+        created_at: new Date().toISOString()
+      });
+
+  if (!resultOk) return res.status(502).json({ ok: false, error: resultMsg, message: resultMsg, entry });
+  return res.json({
+    ok: true,
+    fbPostId,
+    fbUrl: fbPostId ? `https://www.facebook.com/${fbPostId}` : undefined,
+    message: resultMsg,
+    entry
+  });
 });
 
 ensureNewsUploadFolders();

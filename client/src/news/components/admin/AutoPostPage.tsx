@@ -271,28 +271,37 @@ export function AutoPostPage({
         purpose: 'facebook',
       });
 
+      const targetArticleUrl = customCardUrl || autoQrUrl;
       const caption = captionTemplate
-        .replace('{headline}', customHeadline)
-        .replace('{deck}', customDeck)
-        .replace('{category}', customCategory)
-        .replace('{date}', todayDate);
+        .replaceAll('{headline}', customHeadline)
+        .replaceAll('{deck}', customDeck)
+        .replaceAll('{summary}', customDeck)
+        .replaceAll('{category}', customCategory)
+        .replaceAll('{date}', todayDate)
+        .replaceAll('{url}', targetArticleUrl);
 
       const data = await publishFacebookCardApi({
         articleId: activeArticle?.id || '',
         headline: customHeadline,
         deck: customDeck,
         section: customCategory,
-        articleUrl: customCardUrl || undefined,
+        date: todayDate,
+        articleUrl: targetArticleUrl,
+        caption,
         cardTemplate: safeActiveTemplate,
         cardImageDataUrl,
       });
-      if (data.message) {
+      if (data.entry) {
+        onLogsChange([data.entry, ...logs]);
+      } else if (data.message) {
         const entry: AutoPostLogEntry = {
           id: `log-${Date.now()}`,
           articleId: activeArticle?.id || '',
           headline: customHeadline,
           template: safeActiveTemplate,
+          cardTemplate: safeActiveTemplate,
           ok: Boolean(data.ok),
+          status: data.ok ? 'published' : 'error',
           message: data.message,
           fbPostId: data.fbPostId,
           createdAt: new Date().toISOString(),
@@ -477,7 +486,8 @@ export function AutoPostPage({
             />
             <p className="mt-1 text-xs text-ink-muted">
               Available placeholders: <code>{'{headline}'}</code>,{' '}
-              <code>{'{deck}'}</code>, <code>{'{category}'}</code>, <code>{'{date}'}</code>
+              <code>{'{deck}'}</code>, <code>{'{category}'}</code>,{' '}
+              <code>{'{date}'}</code>, <code>{'{url}'}</code>
             </p>
           </div>
         </div>

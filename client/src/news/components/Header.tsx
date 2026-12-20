@@ -104,7 +104,7 @@ export function Header({
             <button
               type="button"
               onClick={() => handleNavClick('Home')}
-              className={`py-3 text-left text-sm font-medium ${
+              className={`cursor-pointer py-3 text-left text-sm font-medium ${
                 activeSection === 'Home' ? 'text-bulletin' : 'text-ink'
               }`}
             >
@@ -115,7 +115,7 @@ export function Header({
                 key={section}
                 type="button"
                 onClick={() => handleNavClick(section)}
-                className={`py-3 text-left text-sm font-medium ${
+                className={`cursor-pointer py-3 text-left text-sm font-medium ${
                   activeSection === section ? 'text-bulletin' : 'text-ink'
                 }`}
               >

@@ -13,6 +13,8 @@ import { getAuthUrl } from '../../utils/navigation';
 
 interface AuthPageProps {
   siteName?: string;
+  initialMode?: 'login' | 'signup';
+  onModeChange?: (mode: 'login' | 'signup') => void;
   onSignedIn: (user: SignedInUser) => void;
   onOpenReporterRegister: () => void;
   onCancel: () => void;
@@ -20,11 +22,17 @@ interface AuthPageProps {
 
 export function AuthPage({
   siteName = 'Daily Bulletin',
+  initialMode = 'login',
+  onModeChange,
   onSignedIn,
   onOpenReporterRegister,
   onCancel,
 }: AuthPageProps) {
-  const [tab, setTab] = useState<'login' | 'signup' | '2fa'>('login');
+  const [tab, setTab] = useState<'login' | 'signup' | '2fa'>(initialMode);
+
+  useEffect(() => {
+    setTab((prev) => (prev === '2fa' ? prev : initialMode));
+  }, [initialMode]);
 
   // Login fields
   const [identifier, setIdentifier] = useState('');
@@ -184,21 +192,24 @@ export function AuthPage({
         acceptTiwloAuthPayload(data);
         return;
       }
-      // If email verification is required, forward to Tiwlo auth flow
-      const returnTo = window.location.origin + window.location.pathname;
+      const base = window.location.pathname.startsWith('/newsroom') ? '/newsroom' : '';
+      const returnTo = `${window.location.origin}${base || '/'}`;
       window.location.assign(getAuthUrl(`/login?return_to=${encodeURIComponent(returnTo)}&sso_login=1`));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create Tiwlo account.');
+      setError(err instanceof Error ? err.message : 'Could not create account.');
     } finally {
       setLoading(false);
     }
   };
 
   const handleSsoRedirect = (provider?: 'google' | 'github') => {
-    const returnTo = `${window.location.origin}${window.location.pathname === '/auth' ? '/' : window.location.pathname}`;
+    const cleanPath = window.location.pathname.replace(/\/+$/, '');
+    const isAuthPath = /\/(sign-in|signin|login|create-account|register|signup|account)$/i.test(cleanPath);
+    const base = cleanPath.startsWith('/newsroom') ? '/newsroom' : '/';
+    const returnTo = `${window.location.origin}${isAuthPath ? base : window.location.pathname}`;
     if (provider) {
-      const base = getAuthUrl(`/api/auth/${provider}`);
-      window.location.assign(`${base}?return_to=${encodeURIComponent(returnTo)}`);
+      const target = getAuthUrl(`/api/auth/${provider}`);
+      window.location.assign(`${target}?return_to=${encodeURIComponent(returnTo)}`);
       return;
     }
     const bridge = getAuthUrl(`/api/auth/sso/web-start?return_to=${encodeURIComponent(returnTo)}`);
@@ -221,10 +232,14 @@ export function AuthPage({
           <div className="mb-6 flex flex-col items-center border-b border-rule pb-5 text-center">
             <img src={BRAND_LOGO_PATH} alt={siteName} className="h-9 w-auto" />
             <h1 className="mt-4 font-display text-2xl font-bold text-ink">
-              {tab === '2fa' ? 'Two-Factor Verification' : `Sign in with Tiwlo Account`}
+              {tab === '2fa'
+                ? 'Two-Factor Verification'
+                : tab === 'signup'
+                  ? `Create Your ${siteName} Account`
+                  : `Sign in to ${siteName}`}
             </h1>
             <p className="mt-1 font-serif text-xs text-ink-muted">
-              Unified Tiwlo Reader, Reporter & Administrator Access
+              Reader, Correspondent & Editorial Desk Access
             </p>
           </div>
 
@@ -237,7 +252,7 @@ export function AuthPage({
                   className="flex w-full cursor-pointer items-center justify-center gap-2 border border-ink bg-ink px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-bulletin hover:border-bulletin"
                 >
                   <ShieldCheck className="h-4 w-4" />
-                  <span>Continue with Tiwlo OAuth / SSO</span>
+                  <span>Continue with Tiwlo</span>
                   <ExternalLink className="h-3.5 w-3.5 opacity-80" />
                 </button>
 
@@ -249,7 +264,7 @@ export function AuthPage({
                         onClick={() => handleSsoRedirect('google')}
                         className="cursor-pointer border border-rule bg-white px-3 py-2 text-xs font-semibold text-ink hover:border-bulletin hover:text-bulletin"
                       >
-                        Google OAuth
+                        Continue with Google
                       </button>
                     )}
                     {socialProviders.github && (
@@ -258,7 +273,7 @@ export function AuthPage({
                         onClick={() => handleSsoRedirect('github')}
                         className="cursor-pointer border border-rule bg-white px-3 py-2 text-xs font-semibold text-ink hover:border-bulletin hover:text-bulletin"
                       >
-                        GitHub OAuth
+                        Continue with GitHub
                       </button>
                     )}
                   </div>
@@ -269,7 +284,7 @@ export function AuthPage({
                     <div className="w-full border-t border-rule" />
                   </div>
                   <span className="relative bg-white px-3 text-[11px] font-medium text-ink-muted">
-                    or use Tiwlo credentials
+                    or continue with email
                   </span>
                 </div>
               </div>
@@ -279,6 +294,7 @@ export function AuthPage({
                   type="button"
                   onClick={() => {
                     setTab('login');
+                    onModeChange?.('login');
                     setError('');
                   }}
                   className={`cursor-pointer py-2 text-xs font-semibold transition-colors ${
@@ -293,6 +309,7 @@ export function AuthPage({
                   type="button"
                   onClick={() => {
                     setTab('signup');
+                    onModeChange?.('signup');
                     setError('');
                   }}
                   className={`cursor-pointer py-2 text-xs font-semibold transition-colors ${
@@ -301,7 +318,7 @@ export function AuthPage({
                       : 'text-ink-muted hover:text-ink'
                   }`}
                 >
-                  Create Tiwlo Account
+                  Create Account
                 </button>
               </div>
             </>
@@ -338,13 +355,13 @@ export function AuthPage({
             <form onSubmit={handleLogin} className="space-y-4">
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-ink">
-                  Tiwlo Email or Account ID
+                  Email Address or Account ID
                 </label>
                 <input
                   type="text"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="Enter your Tiwlo email"
+                  placeholder="Enter your email"
                   autoComplete="username"
                   className="w-full border border-rule px-3.5 py-2.5 text-sm text-ink focus:border-bulletin focus:outline-none"
                   required
@@ -422,7 +439,7 @@ export function AuthPage({
                 className="flex w-full cursor-pointer items-center justify-center gap-2 bg-bulletin py-3 text-sm font-semibold text-white transition-colors hover:bg-bulletin-dark disabled:opacity-60"
               >
                 <UserPlus className="h-4 w-4" />
-                <span>{loading ? 'Creating Tiwlo Account…' : 'Create Tiwlo Reader Account'}</span>
+                <span>{loading ? 'Creating Account…' : 'Create Account'}</span>
               </button>
             </form>
           )}

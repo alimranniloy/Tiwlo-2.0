@@ -3,10 +3,14 @@ import { BRAND_LOGO_PATH, type NavSection, type SiteSettings } from '../types/ne
 interface FooterProps {
   navItems: NavSection[];
   settings: SiteSettings;
+  isAdmin?: boolean;
   onSelectSection: (section: NavSection) => void;
   onOpenSubscribe: () => void;
+  onOpenSearch: () => void;
   onOpenSaved: () => void;
-  onOpenAuth: () => void;
+  onOpenSignIn: () => void;
+  onOpenCreateAccount: () => void;
+  onOpenDesk?: () => void;
   onOpenReporterRegister: () => void;
   onOpenVerifyReporter: () => void;
 }
@@ -14,10 +18,14 @@ interface FooterProps {
 export function Footer({
   navItems,
   settings,
+  isAdmin = false,
   onSelectSection,
   onOpenSubscribe,
+  onOpenSearch,
   onOpenSaved,
-  onOpenAuth,
+  onOpenSignIn,
+  onOpenCreateAccount,
+  onOpenDesk,
   onOpenReporterRegister,
   onOpenVerifyReporter,
 }: FooterProps) {
@@ -85,10 +93,19 @@ export function Footer({
               <li>
                 <button
                   type="button"
-                  onClick={onOpenAuth}
+                  onClick={onOpenSignIn}
                   className="cursor-pointer transition-colors hover:text-bulletin hover:underline underline-offset-4"
                 >
-                  Log In / Sign Up
+                  Sign In
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={onOpenCreateAccount}
+                  className="cursor-pointer transition-colors hover:text-bulletin hover:underline underline-offset-4"
+                >
+                  Create Account
                 </button>
               </li>
               <li>
@@ -98,6 +115,15 @@ export function Footer({
                   className="cursor-pointer transition-colors hover:text-bulletin hover:underline underline-offset-4"
                 >
                   Morning Briefing
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={onOpenSearch}
+                  className="cursor-pointer transition-colors hover:text-bulletin hover:underline underline-offset-4"
+                >
+                  Search Archive
                 </button>
               </li>
               <li>
@@ -115,7 +141,7 @@ export function Footer({
                   onClick={onOpenReporterRegister}
                   className="cursor-pointer transition-colors hover:text-bulletin hover:underline underline-offset-4"
                 >
-                  Register as a Reporter
+                  Apply as Correspondent
                 </button>
               </li>
               <li>
@@ -124,9 +150,20 @@ export function Footer({
                   onClick={onOpenVerifyReporter}
                   className="cursor-pointer transition-colors hover:text-bulletin hover:underline underline-offset-4"
                 >
-                  Verify Reporter ID
+                  Verify Press ID
                 </button>
               </li>
+              {isAdmin && onOpenDesk && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={onOpenDesk}
+                    className="cursor-pointer font-semibold text-bulletin transition-colors hover:underline underline-offset-4"
+                  >
+                    Newsroom Desk
+                  </button>
+                </li>
+              )}
             </ul>
           </div>
         </div>

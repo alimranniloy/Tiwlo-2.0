@@ -190,7 +190,7 @@ export async function deleteNewsMediaApi(id: string): Promise<void> {
   await apiJson(`/api/news/media/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export async function getFacebookConfigApi(): Promise<{ config: FacebookPublicConfig }> {
+export async function getFacebookConfigApi(): Promise<{ config: FacebookPublicConfig; logs?: AutoPostLogEntry[] }> {
   return apiJson('/api/news/facebook/config');
 }
 
@@ -201,11 +201,11 @@ export async function saveFacebookConfigApi(payload: Record<string, unknown>): P
   });
 }
 
-export async function testFacebookConnectionApi(): Promise<{ ok: boolean; message: string }> {
+export async function testFacebookConnectionApi(): Promise<{ ok: boolean; pageId?: string; pageName?: string; pageLink?: string; message: string }> {
   return apiJson('/api/news/facebook/test', { method: 'POST' });
 }
 
-export async function publishFacebookCardApi(payload: Record<string, unknown>): Promise<{ ok: boolean; fbPostId?: string; message?: string }> {
+export async function publishFacebookCardApi(payload: Record<string, unknown>): Promise<{ ok: boolean; fbPostId?: string; fbUrl?: string; message?: string; entry?: AutoPostLogEntry }> {
   return apiJson('/api/news/facebook/publish', {
     method: 'POST',
     body: JSON.stringify(payload),

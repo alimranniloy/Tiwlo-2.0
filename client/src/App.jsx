@@ -233,6 +233,15 @@ export default function App() {
         window.history.replaceState(null, '', cleanUrl);
       }
 
+      if (
+        isNewsSiteHost(hostname) ||
+        pathname === 'newsroom' ||
+        pathname.startsWith('newsroom/') ||
+        pathname === 'dailybulletin'
+      ) {
+        return 'newsroom';
+      }
+
       if (isOneProfilePath && !isDashboardSubdomain()) {
         window.location.replace(`${getDashboardUrl(window.location.pathname)}${window.location.search}${window.location.hash}`);
         return 'oneprofile';
@@ -334,14 +343,6 @@ export default function App() {
         return 'email';
       }
       if (isMailSubdomain()) return 'email';
-      if (
-        isNewsSiteHost(hostname) ||
-        pathname === 'newsroom' ||
-        pathname.startsWith('newsroom/') ||
-        pathname === 'dailybulletin'
-      ) {
-        return 'newsroom';
-      }
       if (isStorefrontSubdomainHost(hostname)) return 'store';
 
       // Store Route Detection on the main platform.

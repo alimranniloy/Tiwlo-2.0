@@ -199,11 +199,40 @@ function createMemoryNewsExecutor() {
     if (/SELECT folder, COUNT\(\*\)::int AS file_count/i.test(q)) {
       return { rows: [], rowCount: 0 };
     }
+    if (/^UPDATE news_autopost_config SET/i.test(q)) {
+      tables.autopostConfig = {
+        ...tables.autopostConfig,
+        enabled: params[0],
+        app_id: params[1],
+        app_secret: params[2],
+        page_id: params[3],
+        page_link: params[4],
+        page_access_token: params[5],
+        caption_template: params[6],
+        default_card_template: params[7],
+        updated_at: new Date().toISOString()
+      };
+      return { rows: [tables.autopostConfig], rowCount: 1 };
+    }
     if (/SELECT \* FROM news_autopost_config/i.test(q)) {
       return { rows: [tables.autopostConfig], rowCount: 1 };
     }
+    if (/^INSERT INTO news_autopost_logs/i.test(q)) {
+      const logRow = {
+        id: params[0],
+        article_id: params[1],
+        headline: params[2],
+        template: params[3],
+        ok: params[4],
+        message: params[5],
+        fb_post_id: params[6],
+        created_at: new Date().toISOString()
+      };
+      tables.autopostLogs.unshift(logRow);
+      return { rows: [logRow], rowCount: 1 };
+    }
     if (/FROM news_autopost_logs/i.test(q)) {
-      return { rows: [], rowCount: 0 };
+      return { rows: [...tables.autopostLogs], rowCount: tables.autopostLogs.length };
     }
     if (/SELECT.*AS total_articles/i.test(q)) {
       return {
@@ -402,6 +431,98 @@ test('News API enforces Tiwlo RBAC, private applicant files, zero dummy data, an
     assert.equal(resolveNewsHost('customnews.org')?.canonicalDomain, 'customnews.org');
     assert.equal(resolveNewsHost('dailybulletin.site'), null);
   } finally {
+    setNewsRouteAuthForTest(null);
+    setNewsUploadRootForTest(null);
+    setNewsDbTestExecutor(null);
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Facebook Graph API integration sends appsecret_proof, multipart card upload, and structured logs', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tiwlo-news-fb-'));
+  const mem = createMemoryNewsExecutor();
+  setNewsDbTestExecutor(mem.executor);
+  setNewsUploadRootForTest(tmpDir);
+  setNewsRouteAuthForTest(() => ({ id: 'u-admin', name: 'Editor', email: 'admin@tiwlo.com', role: 'admin' }));
+
+  const capturedGraphCalls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    if (urlStr.startsWith('https://graph.facebook.com/')) {
+      capturedGraphCalls.push({ url: urlStr, init });
+      if (urlStr.includes('/photos')) {
+        return new Response(JSON.stringify({ id: '998877', post_id: '123456_998877' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify({ id: '123456', name: 'Daily Bulletin Official', link: 'https://facebook.com/123456' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return originalFetch(url, init);
+  };
+
+  const { server, baseUrl } = await startTestServer();
+  try {
+    const saveCfgRes = await fetch(`${baseUrl}/api/news/facebook/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        enabled: true,
+        appId: 'app-001',
+        appSecret: 'super-app-secret',
+        pageId: '123456',
+        pageAccessToken: 'EAA-test-token-value',
+        captionTemplate: '{headline}\n{deck}\n{category} · {date}\n{url}',
+        defaultCardTemplate: 'editorial-gold'
+      })
+    });
+    assert.equal(saveCfgRes.status, 200);
+    const saveCfgData = await saveCfgRes.json();
+    assert.equal(saveCfgData.config.hasAppSecret, true);
+    assert.equal(saveCfgData.config.hasPageAccessToken, true);
+
+    const testRes = await fetch(`${baseUrl}/api/news/facebook/test`, { method: 'POST' });
+    const testJson = await testRes.json();
+    assert.equal(testJson.ok, true);
+    assert.equal(testJson.pageName, 'Daily Bulletin Official');
+    assert.ok(capturedGraphCalls[0].url.includes('appsecret_proof='));
+
+    const pubRes = await fetch(`${baseUrl}/api/news/facebook/publish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        headline: 'Dhaka Harbor Upgrade Begins',
+        deck: 'New berths and digital customs lanes launch.',
+        section: 'World',
+        cardTemplate: 'editorial-gold',
+        cardImageDataUrl: `data:image/png;base64,${PNG_1X1_BASE64}`
+      })
+    });
+    assert.equal(pubRes.status, 200);
+    const pubJson = await pubRes.json();
+    assert.equal(pubJson.ok, true);
+    assert.equal(pubJson.fbPostId, '123456_998877');
+    assert.equal(pubJson.entry.status, 'published');
+    assert.equal(pubJson.entry.cardTemplate, 'editorial-gold');
+
+    const photoCall = capturedGraphCalls[1];
+    assert.ok(photoCall.url.includes('/123456/photos'));
+    assert.ok(photoCall.init.body instanceof FormData);
+    assert.ok(String(photoCall.init.body.get('caption')).includes('Dhaka Harbor Upgrade Begins'));
+    assert.ok(String(photoCall.init.body.get('caption')).includes('New berths and digital customs lanes launch.'));
+    assert.ok(photoCall.init.body.get('source'));
+
+    const cfgAfter = await (await fetch(`${baseUrl}/api/news/facebook/config`)).json();
+    assert.equal(cfgAfter.logs.length, 1);
+    assert.equal(cfgAfter.logs[0].status, 'published');
+    assert.equal(cfgAfter.logs[0].cardTemplate, 'editorial-gold');
+  } finally {
+    globalThis.fetch = originalFetch;
     setNewsRouteAuthForTest(null);
     setNewsUploadRootForTest(null);
     setNewsDbTestExecutor(null);

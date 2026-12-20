@@ -62,6 +62,8 @@ import { ReportersAdminPage } from './ReportersAdminPage';
 interface AdminDashboardProps {
   authToken?: string;
   adminUsername: string;
+  initialPage?: AdminPage;
+  onPageChange?: (page: AdminPage) => void;
   articles: Article[];
   categories: CategoryItem[];
   mediaLibrary: MediaAsset[];
@@ -114,6 +116,8 @@ const SIDEBAR_ITEMS: { id: AdminPage; label: string; icon: typeof LayoutDashboar
 export function AdminDashboard({
   authToken = '',
   adminUsername,
+  initialPage = 'overview',
+  onPageChange,
   articles,
   categories,
   mediaLibrary,
@@ -136,7 +140,11 @@ export function AdminDashboard({
   onLogout,
   onViewSite,
 }: AdminDashboardProps) {
-  const [activePage, setActivePage] = useState<AdminPage>('overview');
+  const [activePage, setActivePage] = useState<AdminPage>(initialPage);
+
+  useEffect(() => {
+    setActivePage(initialPage);
+  }, [initialPage]);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [editingArticle, setEditingArticle] = useState<Article | null>(null);
   const [postSearch, setPostSearch] = useState('');
@@ -183,6 +191,9 @@ export function AdminDashboard({
           if (data.config.defaultCardTemplate) {
             onDefaultCardTemplateChange(normalizeCardTemplate(data.config.defaultCardTemplate));
           }
+        }
+        if (Array.isArray(data?.logs) && data.logs.length > 0) {
+          setFbLogs(data.logs);
         }
       })
       .catch(() => {});
@@ -264,22 +275,29 @@ export function AdminDashboard({
             articleUrl: persisted.cardUrl,
             purpose: 'facebook',
           });
+          const articleUrl = persisted.cardUrl || `${window.location.origin}/article/${encodeURIComponent(persisted.slug)}`;
           const data = await publishFacebookCardApi({
             articleId: persisted.id,
             headline: persisted.headline,
             deck: persisted.deck,
             section: persisted.section,
+            date: persisted.publishedAt,
+            articleUrl,
             cardTemplate: chosenTemplate,
             cardImageDataUrl,
           });
-          if (data.message) {
+          if (data.entry) {
+            setFbLogs((prev) => [data.entry!, ...prev]);
+          } else if (data.message) {
             setFbLogs((prev) => [
               {
                 id: `fblog-${Date.now()}`,
                 articleId: persisted.id,
                 headline: persisted.headline,
                 template: chosenTemplate,
+                cardTemplate: chosenTemplate,
                 ok: Boolean(data.ok),
+                status: data.ok ? 'published' : 'error',
                 message: data.message || '',
                 fbPostId: data.fbPostId,
                 createdAt: new Date().toISOString(),
@@ -287,16 +305,20 @@ export function AdminDashboard({
               ...prev,
             ]);
           }
-          showToast(data.message || 'Article saved in PostgreSQL & Facebook card dispatched.');
-        } catch {
-          showToast('Article saved in PostgreSQL. Facebook auto-post could not complete.');
+          showToast(data.message || 'Article saved & Facebook card dispatched.');
+        } catch (fbErr) {
+          showToast(
+            fbErr instanceof Error
+              ? `Article saved. Facebook Auto-Post: ${fbErr.message}`
+              : 'Article saved. Facebook auto-post could not complete.',
+          );
         }
       } else {
-        showToast(exists ? 'Article updated in PostgreSQL.' : 'New article published to PostgreSQL.');
+        showToast(exists ? 'Article updated and published.' : 'New dispatch published live.');
       }
 
       setEditingArticle(null);
-      setActivePage('posts');
+      navigate('posts');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not save article.');
     }
@@ -442,6 +464,7 @@ export function AdminDashboard({
   const navigate = (page: AdminPage) => {
     if (page === 'editor') setEditingArticle(null);
     setActivePage(page);
+    onPageChange?.(page);
     setMobileSidebarOpen(false);
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
@@ -1497,7 +1520,7 @@ export function AdminDashboard({
                   </div>
                   <div>
                     <label className="mb-1 block text-xs font-semibold text-ink">
-                      Live Website Domain (PostgreSQL news DB)
+                      Live Website Domain
                     </label>
                     <input
                       type="text"

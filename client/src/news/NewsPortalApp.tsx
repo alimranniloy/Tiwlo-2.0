@@ -10,6 +10,7 @@ import {
   Feather,
   FlaskConical,
   Globe,
+  IdCard,
   Landmark,
   LayoutGrid,
   LogIn,
@@ -21,6 +22,7 @@ import {
   TrendingDown,
   TrendingUp,
   User,
+  UserPlus,
   Zap,
 } from 'lucide-react';
 import { AdminDashboard } from './components/admin/AdminDashboard';
@@ -33,6 +35,8 @@ import { NewsletterModal } from './components/NewsletterModal';
 import { ReporterProfilePage } from './components/ReporterProfilePage';
 import { ReporterRegisterPage } from './components/ReporterRegisterPage';
 import { SearchOverlay } from './components/SearchOverlay';
+import { SearchPage } from './components/SearchPage';
+import { SubscribePage } from './components/SubscribePage';
 import { VerifyReporterPage } from './components/VerifyReporterPage';
 import { WeatherWidget } from './components/WeatherWidget';
 import {
@@ -50,7 +54,14 @@ import {
   normalizeNewsUser,
 } from './utils/newsHelpers';
 import {
+  buildNewsPath,
+  parseNewsUrl,
+  resolveSectionBySlug,
+  slugifyRouteSegment,
+} from './utils/newsRoutes';
+import {
   normalizeCardTemplate,
+  type AdminPage,
   type Article,
   type AutoPostLogEntry,
   type CardTemplateId,
@@ -72,11 +83,14 @@ const EDITIONS: EditionName[] = ['International', 'London', 'New York'];
 
 type AppView =
   | 'site'
-  | 'auth'
-  | 'dashboard'
+  | 'sign-in'
+  | 'create-account'
+  | 'desk'
   | 'reporter-register'
   | 'verify-reporter'
-  | 'reporter-profile';
+  | 'reporter-profile'
+  | 'search'
+  | 'subscribe';
 
 interface NewsPortalAppProps {
   tiwloUser?: Record<string, unknown> | null;
@@ -110,13 +124,26 @@ export default function NewsPortalApp({
   onTiwloUserChange,
   onBackToTiwlo,
 }: NewsPortalAppProps) {
-  const initialDeskRequested = useMemo(() => {
-    if (typeof window === 'undefined') return false;
-    const params = new URLSearchParams(window.location.search);
-    return params.get('desk') === '1' || params.get('newsroom') === 'admin';
-  }, []);
+  const initialRoute = useMemo(() => parseNewsUrl(), []);
 
-  const [view, setView] = useState<AppView>('site');
+  const [view, setView] = useState<AppView>(() => {
+    if (initialRoute.view === 'sign-in') return 'sign-in';
+    if (initialRoute.view === 'create-account') return 'create-account';
+    if (initialRoute.view === 'desk') return 'desk';
+    if (initialRoute.view === 'reporter-apply') return 'reporter-register';
+    if (initialRoute.view === 'verify-id') return 'verify-reporter';
+    if (initialRoute.view === 'reporter-profile') return 'reporter-profile';
+    if (initialRoute.view === 'search') return 'search';
+    if (initialRoute.view === 'subscribe') return 'subscribe';
+    return 'site';
+  });
+  const [deskTab, setDeskTab] = useState<AdminPage>(initialRoute.deskTab || 'overview');
+  const [verifyPressId, setVerifyPressId] = useState<string>(initialRoute.pressId || '');
+  const [pendingSectionSlug, setPendingSectionSlug] = useState<string | null>(initialRoute.sectionSlug || null);
+  const [pendingArticleSlug, setPendingArticleSlug] = useState<string | null>(initialRoute.articleSlug || null);
+  const [pendingReporterSlug, setPendingReporterSlug] = useState<string | null>(initialRoute.reporterSlug || null);
+  const [searchPageQuery, setSearchPageQuery] = useState<string>(initialRoute.searchQuery || '');
+
   const [loadingBootstrap, setLoadingBootstrap] = useState(true);
   const [loadError, setLoadError] = useState('');
 
@@ -153,7 +180,7 @@ export default function NewsPortalApp({
 
   const [activeSection, setActiveSection] = useState<NavSection>('Home');
   const [headlineTab, setHeadlineTab] = useState<string>('All');
-  const [viewingSaved, setViewingSaved] = useState(false);
+  const [viewingSaved, setViewingSaved] = useState<boolean>(initialRoute.view === 'saved');
   const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
   const [edition, setEdition] = useState<EditionName>('International');
   const [sortBy, setSortBy] = useState<'latest' | 'mostRead'>('latest');
@@ -161,6 +188,18 @@ export default function NewsPortalApp({
   const [isSubscribeOpen, setIsSubscribeOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [savedIds, setSavedIds] = useState<string[]>([]);
+
+  const pushNewsRoute = useCallback((subPath: string, replace = false) => {
+    if (typeof window === 'undefined') return;
+    const nextPath = buildNewsPath(subPath);
+    const current = window.location.pathname + window.location.search;
+    if (current === nextPath) return;
+    if (replace) {
+      window.history.replaceState(null, '', nextPath);
+    } else {
+      window.history.pushState(null, '', nextPath);
+    }
+  }, []);
 
   const loadPortalData = useCallback(async () => {
     setLoadingBootstrap(true);
@@ -191,9 +230,6 @@ export default function NewsPortalApp({
       }
       if (data.viewer) {
         setViewer(data.viewer);
-        if (initialDeskRequested && data.viewer.isAdmin) {
-          setView('dashboard');
-        }
       } else if (!tiwloUser) {
         setViewer(null);
       }
@@ -202,11 +238,11 @@ export default function NewsPortalApp({
       if (data.fbConfig) setFbConfig(data.fbConfig);
       if (data.fbLogs) setFbLogs(data.fbLogs);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to connect to Newsroom database.');
+      setLoadError(err instanceof Error ? err.message : 'Unable to reach editorial edition right now.');
     } finally {
       setLoadingBootstrap(false);
     }
-  }, [initialDeskRequested, tiwloUser]);
+  }, [tiwloUser]);
 
   useEffect(() => {
     loadPortalData();
@@ -245,23 +281,151 @@ export default function NewsPortalApp({
     return () => window.clearInterval(timer);
   }, [breakingHeadlines.length, selectedArticle, view]);
 
-  // Open article directly via scanned card QR URL (?article=<slug>)
+  // Sync section, article, and reporter route parameters once bootstrap loads
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const articleSlug = params.get('article');
-    if (!articleSlug) return;
-    const match = publishedArticles.find(
-      (a) => a.slug.toLowerCase() === articleSlug.toLowerCase(),
+    if (!pendingSectionSlug || categories.length === 0) return;
+    setActiveSection(resolveSectionBySlug(pendingSectionSlug, categories));
+    setViewingSaved(false);
+    setSelectedArticle(null);
+  }, [categories, pendingSectionSlug]);
+
+  useEffect(() => {
+    if (!pendingArticleSlug) return;
+    const pool = viewer?.isAdmin ? articles : publishedArticles;
+    if (pool.length === 0) return;
+    const match = pool.find(
+      (a) =>
+        a.slug.toLowerCase() === pendingArticleSlug.toLowerCase() ||
+        a.id.toLowerCase() === pendingArticleSlug.toLowerCase(),
     );
     if (match) {
       setSelectedArticle(match);
       setView('site');
+      setViewingSaved(false);
+      setPendingArticleSlug(null);
     }
-  }, [publishedArticles]);
+  }, [articles, pendingArticleSlug, publishedArticles, viewer?.isAdmin]);
+
+  useEffect(() => {
+    if (!pendingReporterSlug || reporters.length === 0) return;
+    const clean = pendingReporterSlug.toLowerCase();
+    const found = reporters.find(
+      (r) =>
+        r.id.toLowerCase() === clean ||
+        r.pressId.toLowerCase() === clean ||
+        (r.handle && r.handle.toLowerCase() === clean) ||
+        slugifyRouteSegment(r.name) === clean,
+    );
+    if (found) {
+      setActiveReporterId(found.id);
+      setView('reporter-profile');
+      setPendingReporterSlug(null);
+    }
+  }, [pendingReporterSlug, reporters]);
+
+  // Listen to browser Back / Forward navigation across dedicated routes
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const next = parseNewsUrl();
+      setIsSubscribeOpen(false);
+      setIsSearchOpen(false);
+      setPendingArticleSlug(next.articleSlug || null);
+      setPendingReporterSlug(next.reporterSlug || null);
+      setPendingSectionSlug(next.sectionSlug || null);
+      if (next.view === 'sign-in' || next.view === 'create-account') {
+        setSelectedArticle(null);
+        setViewingSaved(false);
+        setView(next.view);
+      } else if (next.view === 'desk') {
+        setSelectedArticle(null);
+        setDeskTab(next.deskTab || 'overview');
+        setView('desk');
+      } else if (next.view === 'reporter-apply') {
+        setSelectedArticle(null);
+        setView('reporter-register');
+      } else if (next.view === 'verify-id') {
+        setSelectedArticle(null);
+        setVerifyPressId(next.pressId || '');
+        setView('verify-reporter');
+      } else if (next.view === 'reporter-profile') {
+        setSelectedArticle(null);
+        setView('reporter-profile');
+      } else if (next.view === 'search') {
+        setSelectedArticle(null);
+        setSearchPageQuery(next.searchQuery || '');
+        setView('search');
+      } else if (next.view === 'subscribe') {
+        setSelectedArticle(null);
+        setView('subscribe');
+      } else if (next.view === 'saved') {
+        setSelectedArticle(null);
+        setViewingSaved(true);
+        setView('site');
+      } else if (next.view === 'article') {
+        setViewingSaved(false);
+        setView('site');
+      } else {
+        setSelectedArticle(null);
+        setViewingSaved(false);
+        setView('site');
+        if (next.sectionSlug) {
+          setActiveSection(resolveSectionBySlug(next.sectionSlug, categories));
+        } else {
+          setActiveSection('Home');
+        }
+      }
+    };
+    window.addEventListener('popstate', syncFromUrl);
+    return () => window.removeEventListener('popstate', syncFromUrl);
+  }, [categories]);
+
+  // Dynamic browser tab title per dedicated page
+  useEffect(() => {
+    const brand = settings.siteName || 'Daily Bulletin';
+    if (selectedArticle) {
+      document.title = `${selectedArticle.headline} · ${brand}`;
+    } else if (view === 'sign-in') {
+      document.title = `Sign In · ${brand}`;
+    } else if (view === 'create-account') {
+      document.title = `Create Account · ${brand}`;
+    } else if (view === 'verify-reporter') {
+      document.title = `Verify Press ID · ${brand}`;
+    } else if (view === 'reporter-register') {
+      document.title = `Apply as Correspondent · ${brand}`;
+    } else if (view === 'reporter-profile') {
+      document.title = `Correspondent Profile · ${brand}`;
+    } else if (view === 'search') {
+      document.title = `Search Archive · ${brand}`;
+    } else if (view === 'subscribe') {
+      document.title = `Morning Briefing · ${brand}`;
+    } else if (view === 'desk') {
+      document.title = `Editorial Desk · ${brand}`;
+    } else if (viewingSaved) {
+      document.title = `Saved Reading List · ${brand}`;
+    } else if (activeSection !== 'Home') {
+      document.title = `${activeSection} · ${brand}`;
+    } else {
+      document.title = `${brand} · Independent News & Analysis`;
+    }
+  }, [activeSection, selectedArticle, settings.siteName, view, viewingSaved]);
+
+  const navigateHome = (replace = false) => {
+    setSelectedArticle(null);
+    setViewingSaved(false);
+    setActiveSection('Home');
+    setPendingSectionSlug(null);
+    setPendingArticleSlug(null);
+    setView('site');
+    pushNewsRoute('/', replace);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
 
   const handleOpenArticle = async (article: Article) => {
     setSelectedArticle(article);
+    setViewingSaved(false);
     setView('site');
+    pushNewsRoute(`/article/${encodeURIComponent(article.slug || article.id)}`);
+    window.scrollTo({ top: 0, behavior: 'auto' });
     try {
       const { views } = await recordArticleRead(article.id);
       setArticles((prev) =>
@@ -280,6 +444,8 @@ export default function NewsPortalApp({
       setActiveReporterId(existing.id);
       setView('reporter-profile');
       setSelectedArticle(null);
+      const slug = existing.handle || slugifyRouteSegment(existing.name) || existing.id;
+      pushNewsRoute(`/reporter/${encodeURIComponent(slug)}`);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
@@ -300,7 +466,8 @@ export default function NewsPortalApp({
 
   const toggleSave = async (articleId: string) => {
     if (!viewer) {
-      setView('auth');
+      setView('sign-in');
+      pushNewsRoute('/sign-in');
       return;
     }
     const isCurrentlySaved = savedIds.includes(articleId);
@@ -345,23 +512,89 @@ export default function NewsPortalApp({
     setActiveSection(section);
     setViewingSaved(false);
     setSelectedArticle(null);
+    setPendingSectionSlug(null);
+    setPendingArticleSlug(null);
     setView('site');
     setSortBy('latest');
+    if (section === 'Home') {
+      pushNewsRoute('/');
+    } else {
+      const cat = categories.find((c) => c.name === section);
+      const slug = slugifyRouteSegment(cat?.slug || section);
+      pushNewsRoute(`/section/${encodeURIComponent(slug)}`);
+    }
   };
 
   const handleOpenSaved = () => {
     setViewingSaved(true);
     setSelectedArticle(null);
     setView('site');
+    pushNewsRoute('/saved');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenAuthRoute = (mode: 'login' | 'signup') => {
+    setSelectedArticle(null);
+    setViewingSaved(false);
+    const nextView: AppView = mode === 'signup' ? 'create-account' : 'sign-in';
+    setView(nextView);
+    pushNewsRoute(mode === 'signup' ? '/create-account' : '/sign-in');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleOpenVerifyRoute = (pressId = '') => {
+    setSelectedArticle(null);
+    setViewingSaved(false);
+    setVerifyPressId(pressId);
+    setView('verify-reporter');
+    pushNewsRoute(pressId ? `/verify-id/${encodeURIComponent(pressId)}` : '/verify-id');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenReporterApplyRoute = () => {
+    setSelectedArticle(null);
+    setViewingSaved(false);
+    setView('reporter-register');
+    pushNewsRoute('/reporter-apply');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenSearchRoute = () => {
+    setSelectedArticle(null);
+    setViewingSaved(false);
+    setIsSearchOpen(false);
+    setView('search');
+    pushNewsRoute('/search');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleOpenSubscribeRoute = () => {
+    setSelectedArticle(null);
+    setViewingSaved(false);
+    setIsSubscribeOpen(false);
+    setView('subscribe');
+    pushNewsRoute('/subscribe');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleOpenDeskRoute = (tab: AdminPage = 'overview') => {
+    setSelectedArticle(null);
+    setViewingSaved(false);
+    setDeskTab(tab);
+    setView('desk');
+    pushNewsRoute(tab === 'overview' ? '/desk' : `/desk/${tab}`);
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const handleSignedIn = async (signedInUser: SignedInUser) => {
     setViewer(signedInUser);
     onTiwloUserChange?.(signedInUser as unknown as Record<string, unknown>);
     await loadPortalData();
-    setView(signedInUser.isAdmin ? 'dashboard' : 'site');
-    window.scrollTo({ top: 0, behavior: 'auto' });
+    if (signedInUser.isAdmin) {
+      handleOpenDeskRoute('overview');
+    } else {
+      navigateHome();
+    }
   };
 
   const handleLogout = async () => {
@@ -374,7 +607,7 @@ export default function NewsPortalApp({
     localStorage.removeItem('stockpro_user');
     setViewer(null);
     onTiwloUserChange?.(null);
-    setView('site');
+    navigateHome();
     loadPortalData();
   };
 
@@ -453,24 +686,36 @@ export default function NewsPortalApp({
     [poll?.options],
   );
 
-  if (view === 'auth') {
+  if (view === 'sign-in' || view === 'create-account' || (view === 'desk' && !viewer?.isAdmin)) {
+    const authMode = view === 'create-account' ? 'signup' : 'login';
     return (
       <div className="daily-bulletin-theme min-h-screen bg-white text-ink">
         <AuthPage
           siteName={settings.siteName}
+          initialMode={authMode}
+          onModeChange={(nextMode) => {
+            const nextV = nextMode === 'signup' ? 'create-account' : 'sign-in';
+            setView(nextV);
+            pushNewsRoute(nextMode === 'signup' ? '/create-account' : '/sign-in');
+          }}
           onSignedIn={handleSignedIn}
-          onOpenReporterRegister={() => setView('reporter-register')}
-          onCancel={() => setView('site')}
+          onOpenReporterRegister={handleOpenReporterApplyRoute}
+          onCancel={() => navigateHome()}
         />
       </div>
     );
   }
 
-  if (view === 'dashboard' && viewer?.isAdmin) {
+  if (view === 'desk' && viewer?.isAdmin) {
     return (
       <div className="daily-bulletin-theme min-h-screen bg-white text-ink">
         <AdminDashboard
           adminUsername={viewer.name}
+          initialPage={deskTab}
+          onPageChange={(tab) => {
+            setDeskTab(tab);
+            pushNewsRoute(tab === 'overview' ? '/desk' : `/desk/${tab}`);
+          }}
           articles={articles}
           categories={categories}
           mediaLibrary={mediaLibrary}
@@ -491,11 +736,7 @@ export default function NewsPortalApp({
           onSettingsChange={setSettings}
           onDefaultCardTemplateChange={setDefaultCardTemplate}
           onLogout={handleLogout}
-          onViewSite={() => {
-            setView('site');
-            setSelectedArticle(null);
-            window.scrollTo({ top: 0, behavior: 'auto' });
-          }}
+          onViewSite={() => navigateHome()}
         />
       </div>
     );
@@ -507,7 +748,7 @@ export default function NewsPortalApp({
         activeSection={viewingSaved ? 'Home' : activeSection}
         navItems={navItems}
         onSelectSection={handleSelectSection}
-        onOpenSubscribe={() => setIsSubscribeOpen(true)}
+        onOpenSubscribe={handleOpenSubscribeRoute}
       />
 
       {settings.breakingBannerText.trim().length > 0 && (
@@ -522,17 +763,40 @@ export default function NewsPortalApp({
           <ReporterRegisterPage
             categories={categories}
             onSubmitApplication={(rep) => setReporters((prev) => [rep, ...prev])}
-            onBack={() => setView('site')}
+            onBack={() => navigateHome()}
           />
         ) : view === 'verify-reporter' ? (
           <VerifyReporterPage
             reporters={reporters}
+            initialPressId={verifyPressId}
+            onPressIdLookup={(id) => {
+              setVerifyPressId(id);
+              pushNewsRoute(`/verify-id/${encodeURIComponent(id)}`, true);
+            }}
             onOpenProfile={(rep) => {
               setActiveReporterId(rep.id);
               setView('reporter-profile');
+              const slug = rep.handle || slugifyRouteSegment(rep.name) || rep.id;
+              pushNewsRoute(`/reporter/${encodeURIComponent(slug)}`);
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            onBack={() => setView('site')}
+            onBack={() => navigateHome()}
+          />
+        ) : view === 'search' ? (
+          <SearchPage
+            articles={publishedArticles}
+            categories={categories}
+            initialQuery={searchPageQuery}
+            onQueryChange={(q) => setSearchPageQuery(q)}
+            onSelectArticle={handleOpenArticle}
+            onSelectSection={handleSelectSection}
+            onBack={() => navigateHome()}
+          />
+        ) : view === 'subscribe' ? (
+          <SubscribePage
+            siteName={settings.siteName}
+            onSubscribed={handleNewSubscriber}
+            onBack={() => navigateHome()}
           />
         ) : view === 'reporter-profile' && activeReporter ? (
           <ReporterProfilePage
@@ -545,7 +809,7 @@ export default function NewsPortalApp({
             onToggleFollow={handleToggleFollow}
             onToggleSave={toggleSave}
             onSelectArticle={handleOpenArticle}
-            onBack={() => setView('site')}
+            onBack={() => navigateHome()}
           />
         ) : selectedArticle ? (
           <ArticleReader
@@ -556,7 +820,7 @@ export default function NewsPortalApp({
             onToggleSave={toggleSave}
             onAddComment={handleAddComment}
             onOpenAuthor={handleOpenReporterByName}
-            onClose={() => setSelectedArticle(null)}
+            onClose={() => navigateHome()}
             onSelectArticle={handleOpenArticle}
           />
         ) : (
@@ -575,7 +839,7 @@ export default function NewsPortalApp({
                       onClick={onBackToTiwlo}
                       className="cursor-pointer font-semibold text-bulletin hover:underline underline-offset-4"
                     >
-                      Tiwlo Workspace
+                      Dashboard
                     </button>
                   </>
                 )}
@@ -623,11 +887,20 @@ export default function NewsPortalApp({
 
                 <button
                   type="button"
-                  onClick={() => setIsSearchOpen(true)}
+                  onClick={handleOpenSearchRoute}
                   className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap font-medium text-ink-secondary transition-colors hover:text-bulletin"
                 >
                   <Search className="h-3.5 w-3.5" />
                   <span>Search</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenVerifyRoute()}
+                  className="hidden cursor-pointer items-center gap-1.5 whitespace-nowrap font-medium text-ink-secondary transition-colors hover:text-bulletin sm:inline-flex"
+                >
+                  <IdCard className="h-3.5 w-3.5" />
+                  <span>Verify ID</span>
                 </button>
 
                 {viewer ? (
@@ -635,11 +908,11 @@ export default function NewsPortalApp({
                     {viewer.isAdmin ? (
                       <button
                         type="button"
-                        onClick={() => setView('dashboard')}
+                        onClick={() => handleOpenDeskRoute('overview')}
                         className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap font-semibold text-bulletin hover:underline underline-offset-4"
                       >
                         <LayoutGrid className="h-3.5 w-3.5" />
-                        <span>Newsroom Desk ({viewer.name})</span>
+                        <span>Editorial Desk ({viewer.name})</span>
                       </button>
                     ) : (
                       <span className="inline-flex items-center gap-1 font-semibold text-ink">
@@ -657,14 +930,25 @@ export default function NewsPortalApp({
                     </button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setView('auth')}
-                    className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap font-semibold text-bulletin transition-colors hover:underline underline-offset-4"
-                  >
-                    <LogIn className="h-3.5 w-3.5" />
-                    <span>Sign In</span>
-                  </button>
+                  <div className="inline-flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAuthRoute('login')}
+                      className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap font-semibold text-bulletin transition-colors hover:underline underline-offset-4"
+                    >
+                      <LogIn className="h-3.5 w-3.5" />
+                      <span>Sign In</span>
+                    </button>
+                    <span aria-hidden="true" className="text-rule">|</span>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAuthRoute('signup')}
+                      className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap font-semibold text-ink transition-colors hover:text-bulletin"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" />
+                      <span>Create Account</span>
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -879,35 +1163,53 @@ export default function NewsPortalApp({
                       <Newspaper className="h-6 w-6" />
                     </div>
                     <h1 className="font-display text-3xl font-bold text-ink">
-                      {settings.siteName} Newsroom Live
+                      {settings.siteName} — Today&apos;s Edition
                     </h1>
                     <p className="mx-auto mt-3 max-w-lg font-serif text-base leading-relaxed text-ink-secondary">
-                      Connected to live PostgreSQL database on <strong>{settings.siteDomain}</strong>.
-                      No placeholder articles are shown — publish the first dispatch from the Newsroom Desk.
+                      Our correspondents and editorial desks at <strong>{settings.siteDomain}</strong> are
+                      preparing today&apos;s verified dispatches. Subscribe to the Morning Briefing or explore
+                      reader services below.
                     </p>
                     <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
                       {viewer?.isAdmin ? (
                         <button
                           type="button"
-                          onClick={() => setView('dashboard')}
+                          onClick={() => handleOpenDeskRoute('editor')}
                           className="inline-flex cursor-pointer items-center gap-2 bg-bulletin px-5 py-2.5 text-sm font-semibold text-white hover:bg-bulletin-dark"
                         >
                           <PenSquare className="h-4 w-4" />
-                          <span>Publish First Story in Newsroom Desk</span>
+                          <span>Publish First Dispatch</span>
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => setView('auth')}
-                          className="inline-flex cursor-pointer items-center gap-2 bg-bulletin px-5 py-2.5 text-sm font-semibold text-white hover:bg-bulletin-dark"
-                        >
-                          <LogIn className="h-4 w-4" />
-                          <span>Tiwlo Admin / Reader Sign In</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenAuthRoute('login')}
+                            className="inline-flex cursor-pointer items-center gap-2 bg-bulletin px-5 py-2.5 text-sm font-semibold text-white hover:bg-bulletin-dark"
+                          >
+                            <LogIn className="h-4 w-4" />
+                            <span>Sign In</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenAuthRoute('signup')}
+                            className="inline-flex cursor-pointer items-center gap-2 border border-ink bg-ink px-5 py-2.5 text-sm font-semibold text-white hover:bg-bulletin hover:border-bulletin"
+                          >
+                            <UserPlus className="h-4 w-4" />
+                            <span>Create Account</span>
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
-                        onClick={() => setView('reporter-register')}
+                        onClick={() => handleOpenVerifyRoute()}
+                        className="cursor-pointer border border-rule bg-white px-5 py-2.5 text-sm font-semibold text-ink hover:border-bulletin hover:text-bulletin"
+                      >
+                        Verify Press ID
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleOpenReporterApplyRoute}
                         className="cursor-pointer border border-rule bg-white px-5 py-2.5 text-sm font-semibold text-ink hover:border-bulletin hover:text-bulletin"
                       >
                         Apply as Correspondent
@@ -1487,21 +1789,16 @@ export default function NewsPortalApp({
       <Footer
         navItems={navItems}
         settings={settings}
+        isAdmin={Boolean(viewer?.isAdmin)}
         onSelectSection={handleSelectSection}
-        onOpenSubscribe={() => setIsSubscribeOpen(true)}
+        onOpenSubscribe={handleOpenSubscribeRoute}
+        onOpenSearch={handleOpenSearchRoute}
         onOpenSaved={handleOpenSaved}
-        onOpenAuth={() => {
-          setView(viewer?.isAdmin ? 'dashboard' : 'auth');
-          window.scrollTo({ top: 0, behavior: 'auto' });
-        }}
-        onOpenReporterRegister={() => {
-          setView('reporter-register');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        onOpenVerifyReporter={() => {
-          setView('verify-reporter');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
+        onOpenSignIn={() => handleOpenAuthRoute('login')}
+        onOpenCreateAccount={() => handleOpenAuthRoute('signup')}
+        onOpenDesk={() => handleOpenDeskRoute('overview')}
+        onOpenReporterRegister={handleOpenReporterApplyRoute}
+        onOpenVerifyReporter={() => handleOpenVerifyRoute()}
       />
 
       <NewsletterModal
