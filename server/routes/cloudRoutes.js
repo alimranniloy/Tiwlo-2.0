@@ -259,6 +259,31 @@ router.post('/droplets/:id/firewall', async (req, res) => {
   }
 });
 
+router.post('/droplets/:id/firewall/preset', async (req, res) => {
+  try {
+    const userId = getReqUserId(req);
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const existing = await CloudDB.getDropletById(req.params.id);
+    if (!existing || existing.userId !== userId) return res.status(404).json({ error: 'Droplet not found' });
+    const result = await CloudDB.applyDropletFirewallPreset(userId, req.params.id, req.body || {});
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(err?.statusCode || 400).json({ error: err.message || 'Failed to apply firewall preset' });
+  }
+});
+
+router.patch('/droplets/:id/firewall/:ruleId', async (req, res) => {
+  try {
+    const userId = getReqUserId(req);
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const rule = await CloudDB.toggleDropletFirewallRule(userId, req.params.id, req.params.ruleId, req.body?.enabled);
+    if (!rule) return res.status(404).json({ error: 'Firewall rule not found' });
+    res.json({ success: true, rule });
+  } catch (err) {
+    res.status(err?.statusCode || 400).json({ error: err.message || 'Failed to update firewall rule' });
+  }
+});
+
 router.delete('/droplets/:id/firewall/:ruleId', async (req, res) => {
   try {
     const userId = getReqUserId(req);

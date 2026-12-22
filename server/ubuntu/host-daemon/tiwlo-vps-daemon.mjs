@@ -24,9 +24,18 @@ const TENANTS_ROOT = path.resolve(process.env.TIWLO_TENANTS_ROOT || '/srv/tiwlo-
 const REGISTRY_PATH = path.resolve(
   process.env.TIWLO_VPS_REGISTRY_PATH || '/var/lib/tiwlo-node/vps-registry.json'
 );
+const FIREWALL_STATE_PATH = path.resolve(
+  process.env.TIWLO_VPS_FIREWALL_PATH || '/var/lib/tiwlo-node/vps-firewall.json'
+);
 const PTY_HELPER_PATH = String(
   process.env.TIWLO_PTY_HELPER_PATH || path.join(__dirname, 'pty-exec.py')
 );
+
+const RESERVED_HOST_TCP_PORTS = new Set([22, 25, 53, 80, 443, 465, 587, 853, 2222, 5000, 5001, 5432, 6379, 7100, 9443]);
+const RESERVED_HOST_UDP_PORTS = new Set([53, 68, 323, 443]);
+const VPS_BRIDGE_IFACE = String(process.env.TIWLO_VPS_BRIDGE || 'br-tiwlovps').trim() || 'br-tiwlovps';
+const TURN_SIGNAL_PORTS = new Set([3478, 5349]);
+const WEBRTC_MEDIA_RELAY_RANGE = Object.freeze({ start: 50000, end: 50100 });
 
 const SAFE_DROPLET_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 const SAFE_TENANT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
@@ -354,6 +363,8 @@ async function provisionDropletContainer(payload) {
     await waitForContainerUserReady(containerName, accessUsername);
   }
 
+  await triggerFirewallSyncBestEffort();
+
   return {
     ok: true,
     dropletId,
@@ -409,6 +420,8 @@ async function setDropletPower(dropletId, action) {
     await waitForContainerUserReady(containerName, entry.accessUsername);
   }
 
+  await triggerFirewallSyncBestEffort();
+
   return {
     ok: true,
     dropletId: cleanId,
@@ -443,6 +456,13 @@ async function destroyDropletContainer(dropletId, payload = {}) {
       saveRegistry(reg);
     }
   });
+  updateFirewallState((fwState) => {
+    if (fwState.droplets[cleanId]) {
+      delete fwState.droplets[cleanId];
+    }
+    return fwState;
+  });
+  await triggerFirewallSyncBestEffort();
   return { ok: true, dropletId: cleanId, destroyed: true };
 }
 
@@ -576,6 +596,585 @@ function parseProxyTargetPort(raw) {
   const num = Number.parseInt(String(raw ?? '80'), 10);
   if (!Number.isInteger(num) || num < 1 || num > 65535) return null;
   return num;
+}
+
+export function parsePortRangeSpec(rawPortRange) {
+  const clean = String(rawPortRange ?? '').trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === 'all' || clean === '*') {
+    return { start: 1, end: 65535 };
+  }
+  const singleMatch = clean.match(/^(\d{1,5})$/);
+  if (singleMatch) {
+    const port = Number.parseInt(singleMatch[1], 10);
+    if (port < 1 || port > 65535) return null;
+    return { start: port, end: port };
+  }
+  const rangeMatch = clean.match(/^(\d{1,5})\s*[-:]\s*(\d{1,5})$/);
+  if (!rangeMatch) return null;
+  const start = Number.parseInt(rangeMatch[1], 10);
+  const end = Number.parseInt(rangeMatch[2], 10);
+  if (start < 1 || end > 65535 || start > end) return null;
+  return { start, end };
+}
+
+export function expandProtocolList(rawProto) {
+  const p = String(rawProto || 'tcp').trim().toLowerCase();
+  if (p === 'udp') return ['udp'];
+  if (p === 'tcp+udp' || p === 'both' || p === 'all') return ['tcp', 'udp'];
+  if (p === 'icmp') return ['icmp'];
+  return ['tcp'];
+}
+
+export function parseIpv4SourceCidrs(rawSource) {
+  const raw = String(rawSource || '').trim();
+  if (!raw) return ['0.0.0.0/0'];
+  const tokens = raw
+    .split(/[\s,;]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return ['0.0.0.0/0'];
+
+  const v4Cidrs = [];
+  let hasAnyV6Wildcard = false;
+  let hasSpecificV6Only = false;
+  for (const tok of tokens) {
+    if (tok === '::/0' || tok === 'any' || tok === '*') {
+      hasAnyV6Wildcard = true;
+      continue;
+    }
+    const [ipPart, prefixPart] = tok.split('/');
+    if (net.isIPv4(ipPart)) {
+      if (prefixPart === undefined) {
+        v4Cidrs.push(`${ipPart}/32`);
+      } else {
+        const prefix = Number.parseInt(prefixPart, 10);
+        if (Number.isInteger(prefix) && prefix >= 0 && prefix <= 32) {
+          v4Cidrs.push(`${ipPart}/${prefix}`);
+        }
+      }
+    } else if (net.isIPv6(ipPart)) {
+      hasSpecificV6Only = true;
+    }
+  }
+  if (v4Cidrs.length > 0) return Array.from(new Set(v4Cidrs));
+  if (hasSpecificV6Only && !hasAnyV6Wildcard) return [];
+  return ['0.0.0.0/0'];
+}
+
+export function subtractBlockedPortIntervals(startPort, endPort, blockedSetOrIntervals) {
+  let intervals = [[startPort, endPort]];
+  const blocks = [];
+  if (blockedSetOrIntervals instanceof Set) {
+    for (const p of blockedSetOrIntervals) {
+      blocks.push([p, p]);
+    }
+  } else if (Array.isArray(blockedSetOrIntervals)) {
+    for (const item of blockedSetOrIntervals) {
+      if (Array.isArray(item)) blocks.push([item[0], item[1]]);
+      else if (item && typeof item.start === 'number' && typeof item.end === 'number') {
+        blocks.push([item.start, item.end]);
+      } else if (Number.isInteger(item)) {
+        blocks.push([item, item]);
+      }
+    }
+  }
+  for (const [bs, be] of blocks) {
+    if (!Number.isInteger(bs) || !Number.isInteger(be) || be < bs) continue;
+    const next = [];
+    for (const [cs, ce] of intervals) {
+      if (be < cs || bs > ce) {
+        next.push([cs, ce]);
+        continue;
+      }
+      if (bs > cs) next.push([cs, bs - 1]);
+      if (be < ce) next.push([be + 1, ce]);
+    }
+    intervals = next;
+    if (intervals.length === 0) break;
+  }
+  return intervals;
+}
+
+export function subtractReservedPorts(proto, startPort, endPort) {
+  if (proto === 'icmp') return [];
+  const reserved = proto === 'udp' ? RESERVED_HOST_UDP_PORTS : RESERVED_HOST_TCP_PORTS;
+  return subtractBlockedPortIntervals(startPort, endPort, reserved);
+}
+
+function isLoopbackProcHexAddr(hexAddr, isV6) {
+  const clean = String(hexAddr || '').trim().toUpperCase();
+  if (!clean) return true;
+  if (!isV6 && clean.length === 8) {
+    if (clean === '00000000') return false; // 0.0.0.0
+    const bytes = Buffer.from(clean, 'hex');
+    const firstOctet = os.endianness() === 'LE' ? bytes[3] : bytes[0];
+    return firstOctet === 127;
+  }
+  if (isV6 && clean.length === 32) {
+    if (clean === '00000000000000000000000000000000') return false; // ::
+    const word3 = clean.slice(24, 32);
+    const tailBytes = Buffer.from(word3, 'hex');
+    const firstV4Octet = os.endianness() === 'LE' ? tailBytes[3] : tailBytes[0];
+    if (clean.startsWith('000000000000000000000000') && word3 === (os.endianness() === 'LE' ? '01000000' : '00000001')) {
+      return true; // ::1
+    }
+    if (clean.startsWith('0000000000000000FFFF0000') && firstV4Octet === 127) {
+      return true; // ::ffff:127.x.x.x
+    }
+    return false;
+  }
+  return false;
+}
+
+export function parseProcNetSocketTable(content, { proto = 'tcp', isV6 = false } = {}) {
+  const ports = new Set();
+  if (typeof content !== 'string' || !content) return ports;
+  const targetState = proto === 'tcp' ? '0A' : '07';
+  const lines = content.split('\n');
+  for (let i = 1; i < lines.length; i += 1) {
+    const parts = lines[i].trim().split(/\s+/);
+    if (parts.length < 4) continue;
+    const localCol = parts[1];
+    const stateCol = parts[3]?.toUpperCase();
+    if (stateCol !== targetState) continue;
+    const colonIdx = localCol.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const hexAddr = localCol.slice(0, colonIdx);
+    const hexPort = localCol.slice(colonIdx + 1);
+    const port = Number.parseInt(hexPort, 16);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+    if (isLoopbackProcHexAddr(hexAddr, isV6)) continue;
+    ports.add(port);
+  }
+  return ports;
+}
+
+function readContainerListeningPortsByPid(pid) {
+  const tcp = new Set();
+  const udp = new Set();
+  const numPid = Number.parseInt(String(pid || ''), 10);
+  if (!Number.isInteger(numPid) || numPid <= 0) return { tcp, udp };
+
+  const files = [
+    { file: `/proc/${numPid}/net/tcp`, proto: 'tcp', isV6: false, target: tcp },
+    { file: `/proc/${numPid}/net/tcp6`, proto: 'tcp', isV6: true, target: tcp },
+    { file: `/proc/${numPid}/net/udp`, proto: 'udp', isV6: false, target: udp },
+    { file: `/proc/${numPid}/net/udp6`, proto: 'udp', isV6: true, target: udp }
+  ];
+  for (const spec of files) {
+    try {
+      const content = fs.readFileSync(spec.file, 'utf8');
+      for (const p of parseProcNetSocketTable(content, { proto: spec.proto, isV6: spec.isV6 })) {
+        spec.target.add(p);
+      }
+    } catch {}
+  }
+  return { tcp, udp };
+}
+
+function loadFirewallState() {
+  try {
+    const raw = fs.readFileSync(FIREWALL_STATE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.droplets && typeof parsed.droplets === 'object') {
+      return parsed;
+    }
+  } catch {}
+  return { version: 1, droplets: {} };
+}
+
+function saveFirewallState(state) {
+  fs.mkdirSync(path.dirname(FIREWALL_STATE_PATH), { recursive: true, mode: 0o700 });
+  const tmpPath = `${FIREWALL_STATE_PATH}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.chmodSync(tmpPath, 0o600);
+  fs.renameSync(tmpPath, FIREWALL_STATE_PATH);
+}
+
+function updateFirewallState(mutator) {
+  const curr = loadFirewallState();
+  const next = mutator(curr) || curr;
+  saveFirewallState(next);
+  return next;
+}
+
+function mergeIntervals(list) {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const sorted = [...list].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out = [sorted[0]];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = out[out.length - 1];
+    const [s, e] = sorted[i];
+    if (s <= prev[1] + 1) {
+      prev[1] = Math.max(prev[1], e);
+    } else {
+      out.push([s, e]);
+    }
+  }
+  return out;
+}
+
+function formatPortSpan(start, end) {
+  return start === end ? String(start) : `${start}-${end}`;
+}
+
+export function computeDesiredFirewallRules({ containers = [], firewallByDroplet = {} } = {}) {
+  const activeContainers = containers.filter((c) => c && c.status === 'active' && net.isIPv4(String(c.containerIp || '')));
+  const dnatRules = [];
+  const fwdAcceptRules = [];
+  const fwdDenyRules = [];
+  const outDenyRules = [];
+  const claimedSlots = { tcp: [], udp: [] };
+  const deniedInboundByDroplet = new Map();
+  const summaryByDroplet = new Map();
+
+  const ensureSummary = (dropletId) => {
+    if (!summaryByDroplet.has(dropletId)) {
+      summaryByDroplet.set(dropletId, {
+        dropletId,
+        explicitPorts: [],
+        autoDetectedPorts: [],
+        pairedRanges: [],
+        outboundDeniedPorts: [],
+        skippedConflicts: []
+      });
+    }
+    return summaryByDroplet.get(dropletId);
+  };
+
+  for (const c of activeContainers) {
+    ensureSummary(c.dropletId);
+    deniedInboundByDroplet.set(c.dropletId, { tcp: [], udp: [] });
+  }
+
+  const parsedExplicitAllows = [];
+
+  for (const c of activeContainers) {
+    const rules = Array.isArray(firewallByDroplet[c.dropletId]) ? firewallByDroplet[c.dropletId] : [];
+    const deniedMap = deniedInboundByDroplet.get(c.dropletId);
+    const summary = ensureSummary(c.dropletId);
+
+    for (const r of rules) {
+      if (r?.enabled === false) continue;
+      const direction = String(r?.direction || 'inbound').trim().toLowerCase() === 'outbound' ? 'outbound' : 'inbound';
+      const action = String(r?.action || 'allow').trim().toLowerCase() === 'deny' ? 'deny' : 'allow';
+      const range = parsePortRangeSpec(r?.port ?? r?.portRange ?? r?.port_range ?? '');
+      if (!range) continue;
+      const protos = expandProtocolList(r?.protocol || 'tcp').filter((p) => p === 'tcp' || p === 'udp');
+      if (protos.length === 0) continue;
+      const sources = parseIpv4SourceCidrs(r?.source ?? r?.sourceCidr ?? r?.source_cidr ?? '0.0.0.0/0');
+      if (sources.length === 0) continue;
+
+      if (action === 'deny') {
+        for (const proto of protos) {
+          if (direction === 'inbound') {
+            deniedMap[proto].push([range.start, range.end]);
+            fwdDenyRules.push({
+              proto,
+              dportStart: range.start,
+              dportEnd: range.end,
+              targetIp: c.containerIp,
+              sources,
+              dropletId: c.dropletId
+            });
+          } else {
+            outDenyRules.push({
+              proto,
+              dportStart: range.start,
+              dportEnd: range.end,
+              sourceIp: c.containerIp,
+              destinations: sources,
+              dropletId: c.dropletId
+            });
+            summary.outboundDeniedPorts.push(`${proto.toUpperCase()} ${formatPortSpan(range.start, range.end)}`);
+          }
+        }
+      } else if (direction === 'inbound') {
+        const span = range.end - range.start + 1;
+        parsedExplicitAllows.push({
+          container: c,
+          protos,
+          range,
+          span,
+          sources,
+          label: String(r?.label || r?.description || 'Explicit Rule')
+        });
+      }
+    }
+  }
+
+  const claimAndBind = (container, proto, start, end, sources, mode, label) => {
+    const safeSegments = subtractReservedPorts(proto, start, end);
+    const deniedForDroplet = deniedInboundByDroplet.get(container.dropletId)?.[proto] || [];
+    const summary = ensureSummary(container.dropletId);
+
+    for (const [ss, se] of safeSegments) {
+      const afterDropletDeny = subtractBlockedPortIntervals(ss, se, deniedForDroplet);
+      for (const [ds, de] of afterDropletDeny) {
+        const freeSegments = subtractBlockedPortIntervals(ds, de, claimedSlots[proto]);
+        if (freeSegments.length === 0) {
+          if (mode === 'explicit') {
+            summary.skippedConflicts.push(`${proto.toUpperCase()} ${formatPortSpan(ds, de)}`);
+          }
+          continue;
+        }
+        for (const [fs0, fe0] of freeSegments) {
+          claimedSlots[proto] = mergeIntervals([...claimedSlots[proto], [fs0, fe0]]);
+          dnatRules.push({
+            proto,
+            dportStart: fs0,
+            dportEnd: fe0,
+            targetIp: container.containerIp,
+            sources,
+            dropletId: container.dropletId,
+            mode,
+            label
+          });
+          fwdAcceptRules.push({
+            proto,
+            dportStart: fs0,
+            dportEnd: fe0,
+            targetIp: container.containerIp,
+            sources,
+            dropletId: container.dropletId
+          });
+          const tag = `${proto.toUpperCase()} ${formatPortSpan(fs0, fe0)}`;
+          if (mode === 'explicit') summary.explicitPorts.push(tag);
+          else if (mode === 'auto') summary.autoDetectedPorts.push(tag);
+          else if (mode === 'webrtc-pair') summary.pairedRanges.push(tag);
+        }
+      }
+    }
+  };
+
+  // Priority 1: Narrow explicit allow rules (span <= 500, e.g. 3478, 5349, 50000-50100)
+  for (const item of parsedExplicitAllows.filter((x) => x.span <= 500)) {
+    for (const proto of item.protos) {
+      claimAndBind(item.container, proto, item.range.start, item.range.end, item.sources, 'explicit', item.label);
+    }
+  }
+
+  // Priority 2: Auto-detected listening sockets across ALL containers (non-reserved ports)
+  for (const c of activeContainers) {
+    const tcpPorts = Array.from(c.listening?.tcp || []).sort((a, b) => a - b);
+    const udpPorts = Array.from(c.listening?.udp || []).sort((a, b) => a - b);
+    for (const port of tcpPorts) {
+      if (port < 1024 && !TURN_SIGNAL_PORTS.has(port)) continue;
+      claimAndBind(c, 'tcp', port, port, ['0.0.0.0/0'], 'auto', 'Auto-detected TCP listener');
+    }
+    for (const port of udpPorts) {
+      if (port < 1024 && !TURN_SIGNAL_PORTS.has(port)) continue;
+      claimAndBind(c, 'udp', port, port, ['0.0.0.0/0'], 'auto', 'Auto-detected UDP listener');
+    }
+  }
+
+  // Priority 3: Auto-pair WebRTC TURN relay range (UDP 50000-50100) when a container listens on STUN/TURN 3478/5349
+  for (const c of activeContainers) {
+    const hasTurnSignal =
+      c.listening?.udp?.has(3478) ||
+      c.listening?.tcp?.has(3478) ||
+      c.listening?.tcp?.has(5349);
+    if (hasTurnSignal) {
+      claimAndBind(
+        c,
+        'udp',
+        WEBRTC_MEDIA_RELAY_RANGE.start,
+        WEBRTC_MEDIA_RELAY_RANGE.end,
+        ['0.0.0.0/0'],
+        'webrtc-pair',
+        'WebRTC TURN media relay auto-pair'
+      );
+    }
+  }
+
+  // Priority 4: Wide catch-all explicit allow rules (span > 500, e.g. 1024-65535 Open All Public Ports)
+  for (const item of parsedExplicitAllows.filter((x) => x.span > 500)) {
+    for (const proto of item.protos) {
+      claimAndBind(item.container, proto, item.range.start, item.range.end, item.sources, 'explicit', item.label);
+    }
+  }
+
+  return {
+    dnatRules,
+    fwdAcceptRules,
+    fwdDenyRules,
+    outDenyRules,
+    summaryByDroplet: Object.fromEntries(summaryByDroplet.entries())
+  };
+}
+
+let lastAppliedFirewallHash = '';
+let lastFirewallSummary = {};
+let firewallSyncChain = Promise.resolve();
+
+function buildIptablesRestorePayload(computed) {
+  const natLines = [
+    '*nat',
+    ':TIWLO-VPS-DNAT - [0:0]',
+    '-F TIWLO-VPS-DNAT'
+  ];
+
+  for (const r of computed.dnatRules) {
+    const dport = r.dportStart === r.dportEnd ? String(r.dportStart) : `${r.dportStart}:${r.dportEnd}`;
+    for (const src of r.sources) {
+      const srcFlag = src && src !== '0.0.0.0/0' ? `-s ${src} ` : '';
+      natLines.push(
+        `-A TIWLO-VPS-DNAT ! -i ${VPS_BRIDGE_IFACE} ${srcFlag}-p ${r.proto} -m ${r.proto} --dport ${dport} -j DNAT --to-destination ${r.targetIp}:${dport}`
+      );
+    }
+  }
+  natLines.push('COMMIT');
+
+  const filterLines = [
+    '*filter',
+    ':TIWLO-VPS-FWD - [0:0]',
+    ':TIWLO-VPS-OUT - [0:0]',
+    '-F TIWLO-VPS-FWD',
+    '-F TIWLO-VPS-OUT'
+  ];
+
+  for (const r of computed.fwdDenyRules) {
+    const dport = r.dportStart === r.dportEnd ? String(r.dportStart) : `${r.dportStart}:${r.dportEnd}`;
+    for (const src of r.sources) {
+      const srcFlag = src && src !== '0.0.0.0/0' ? `-s ${src} ` : '';
+      filterLines.push(
+        `-A TIWLO-VPS-FWD -o ${VPS_BRIDGE_IFACE} ${srcFlag}-d ${r.targetIp}/32 -p ${r.proto} -m ${r.proto} --dport ${dport} -j DROP`
+      );
+    }
+  }
+  for (const r of computed.fwdAcceptRules) {
+    const dport = r.dportStart === r.dportEnd ? String(r.dportStart) : `${r.dportStart}:${r.dportEnd}`;
+    for (const src of r.sources) {
+      const srcFlag = src && src !== '0.0.0.0/0' ? `-s ${src} ` : '';
+      filterLines.push(
+        `-A TIWLO-VPS-FWD -o ${VPS_BRIDGE_IFACE} ${srcFlag}-d ${r.targetIp}/32 -p ${r.proto} -m ${r.proto} --dport ${dport} -j ACCEPT`
+      );
+    }
+  }
+
+  for (const r of computed.outDenyRules) {
+    const dport = r.dportStart === r.dportEnd ? String(r.dportStart) : `${r.dportStart}:${r.dportEnd}`;
+    for (const dst of r.destinations) {
+      const dstFlag = dst && dst !== '0.0.0.0/0' ? `-d ${dst} ` : '';
+      filterLines.push(
+        `-A TIWLO-VPS-OUT -i ${VPS_BRIDGE_IFACE} -s ${r.sourceIp}/32 ${dstFlag}-p ${r.proto} -m ${r.proto} --dport ${dport} -j DROP`
+      );
+    }
+  }
+  filterLines.push('COMMIT');
+
+  return `${natLines.join('\n')}\n${filterLines.join('\n')}\n`;
+}
+
+async function ensureIptablesHookJumps() {
+  const checks = [
+    ['nat', '-C PREROUTING ! -i br-86448030d406 ! -i docker0 ! -i lo -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT',
+            '-I PREROUTING 1 ! -i br-86448030d406 ! -i docker0 ! -i lo -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT'],
+    ['nat', '-C OUTPUT ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT',
+            '-I OUTPUT 1 ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT'],
+    ['nat', `-C POSTROUTING -s 172.31.0.0/16 -d 172.31.0.0/16 -j MASQUERADE`,
+            `-A POSTROUTING -s 172.31.0.0/16 -d 172.31.0.0/16 -j MASQUERADE`],
+    ['filter', `-C DOCKER-USER -o ${VPS_BRIDGE_IFACE} -j TIWLO-VPS-FWD`,
+               `-I DOCKER-USER 1 -o ${VPS_BRIDGE_IFACE} -j TIWLO-VPS-FWD`],
+    ['filter', `-C DOCKER-USER -i ${VPS_BRIDGE_IFACE} -j TIWLO-VPS-OUT`,
+               `-I DOCKER-USER 2 -i ${VPS_BRIDGE_IFACE} -j TIWLO-VPS-OUT`]
+  ];
+  for (const [table, checkExpr, addExpr] of checks) {
+    try {
+      await execCmd('iptables', ['-t', table, ...checkExpr.split(' ')], 5000);
+    } catch {
+      await execCmd('iptables', ['-t', table, ...addExpr.split(' ')], 5000).catch(() => {});
+    }
+  }
+}
+
+function applyIptablesRestoreStdin(payload) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('iptables-restore', ['--noflush'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d.toString(); });
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(stderr.trim() || `iptables-restore exited with ${code}`));
+    });
+    child.stdin.write(payload);
+    child.stdin.end();
+  });
+}
+
+async function inspectRunningVpsContainersForFirewall() {
+  const reg = loadRegistry();
+  const entries = Object.values(reg.droplets || {});
+  const results = [];
+  for (const entry of entries) {
+    if (!entry || entry.status !== 'active') continue;
+    const inspected = await inspectContainer(entry.containerName);
+    if (!inspected?.State?.Running) continue;
+    const networks = inspected.NetworkSettings?.Networks || {};
+    const containerIp = String(networks[VPS_NETWORK]?.IPAddress || Object.values(networks).find((n) => n?.IPAddress)?.IPAddress || '').trim();
+    if (!net.isIPv4(containerIp)) continue;
+    const pid = inspected.State?.Pid || 0;
+    const listening = readContainerListeningPortsByPid(pid);
+    results.push({
+      dropletId: entry.dropletId,
+      containerName: entry.containerName,
+      containerIp,
+      status: entry.status,
+      pid,
+      listening
+    });
+  }
+  return results;
+}
+
+export async function syncHostVpsFirewallAndNat({ force = false } = {}) {
+  const run = async () => {
+    const containers = await inspectRunningVpsContainersForFirewall();
+    const fwState = loadFirewallState();
+    const computed = computeDesiredFirewallRules({
+      containers,
+      firewallByDroplet: fwState.droplets || {}
+    });
+    lastFirewallSummary = computed.summaryByDroplet;
+
+    const payload = buildIptablesRestorePayload(computed);
+    const nextHash = crypto.createHash('sha256').update(payload).digest('hex');
+    if (!force && nextHash === lastAppliedFirewallHash) {
+      return {
+        ok: true,
+        unchanged: true,
+        dnatCount: computed.dnatRules.length,
+        summaryByDroplet: lastFirewallSummary
+      };
+    }
+
+    await applyIptablesRestoreStdin(payload);
+    await ensureIptablesHookJumps();
+    lastAppliedFirewallHash = nextHash;
+
+    return {
+      ok: true,
+      unchanged: false,
+      dnatCount: computed.dnatRules.length,
+      fwdAcceptCount: computed.fwdAcceptRules.length,
+      fwdDenyCount: computed.fwdDenyRules.length,
+      outDenyCount: computed.outDenyRules.length,
+      summaryByDroplet: lastFirewallSummary
+    };
+  };
+
+  firewallSyncChain = firewallSyncChain.then(run, run);
+  return firewallSyncChain;
+}
+
+async function triggerFirewallSyncBestEffort() {
+  try {
+    return await syncHostVpsFirewallAndNat();
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
 }
 
 const HOP_BY_HOP_PROXY_HEADERS = new Set([
@@ -890,6 +1489,42 @@ export function createVpsDaemonServer(options = {}) {
         });
       }
 
+      if (req.method === 'POST' && pathname === '/host/v1/droplets/firewall-sync') {
+        const body = await readJsonBody(req, 4 * 1024 * 1024);
+        const list = Array.isArray(body?.droplets) ? body.droplets : [];
+        updateFirewallState((fwState) => {
+          if (body?.replaceAll === true) {
+            fwState.droplets = {};
+          }
+          for (const item of list) {
+            if (!item?.dropletId) continue;
+            const cleanId = sanitizeDropletId(item.dropletId);
+            fwState.droplets[cleanId] = Array.isArray(item.rules) ? item.rules : [];
+          }
+          return fwState;
+        });
+        const syncResult = await syncHostVpsFirewallAndNat({ force: true });
+        return sendJson(res, 200, syncResult);
+      }
+
+      const fwStatusMatch = pathname.match(/^\/host\/v1\/droplets\/([a-zA-Z0-9_-]+)\/firewall-status$/);
+      if (req.method === 'GET' && fwStatusMatch) {
+        const cleanId = sanitizeDropletId(fwStatusMatch[1]);
+        const syncResult = await triggerFirewallSyncBestEffort();
+        const dropletSummary = lastFirewallSummary[cleanId] || syncResult?.summaryByDroplet?.[cleanId] || {
+          dropletId: cleanId,
+          explicitPorts: [],
+          autoDetectedPorts: [],
+          pairedRanges: [],
+          outboundDeniedPorts: [],
+          skippedConflicts: []
+        };
+        return sendJson(res, 200, {
+          ok: true,
+          ...dropletSummary
+        });
+      }
+
       const powerMatch = pathname.match(/^\/host\/v1\/droplets\/([a-zA-Z0-9_-]+)\/power$/);
       if (req.method === 'POST' && powerMatch) {
         const body = await readJsonBody(req);
@@ -1061,4 +1696,11 @@ if (invokedDirectly) {
       console.log(`[TiwloVpsDaemon] Listening on http://${host}:${PORT}`);
     });
   }
+  syncHostVpsFirewallAndNat({ force: true }).catch((err) => {
+    console.warn('[TiwloVpsDaemon] Initial firewall/NAT sync notice:', err?.message || err);
+  });
+  const fwTimer = setInterval(() => {
+    syncHostVpsFirewallAndNat().catch(() => {});
+  }, 10_000);
+  if (typeof fwTimer.unref === 'function') fwTimer.unref();
 }

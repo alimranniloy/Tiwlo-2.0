@@ -879,6 +879,8 @@ export default function DropletDetailView({
   const [fwLabel, setFwLabel] = useState('');
   const [fwSubmitting, setFwSubmitting] = useState(false);
   const [fwRemovingId, setFwRemovingId] = useState(null);
+  const [fwTogglingId, setFwTogglingId] = useState(null);
+  const [fwPresetBusy, setFwPresetBusy] = useState('');
 
   // Storage / Backups / Snapshot states
   const [backupUpdating, setBackupUpdating] = useState(false);
@@ -1011,14 +1013,56 @@ export default function DropletDetailView({
   }, [detailPayload]);
 
   const firewallRules = useMemo(() => {
-    if (Array.isArray(detailPayload?.firewallRules)) return detailPayload.firewallRules;
-    if (Array.isArray(detailPayload?.firewall?.rules)) return detailPayload.firewall.rules;
+    const raw = Array.isArray(detailPayload?.firewallRules)
+      ? detailPayload.firewallRules
+      : Array.isArray(detailPayload?.firewall?.rules)
+        ? detailPayload.firewall.rules
+        : null;
+    if (raw) {
+      return raw.map((r) => ({
+        ...r,
+        port: r.port || r.port_range || '22',
+        source: r.source || r.source_cidr || '0.0.0.0/0, ::/0',
+        label: r.label || r.description || 'Custom Rule',
+        action: r.action || 'allow',
+        enabled: r.enabled !== false,
+      }));
+    }
     return [
-      { id: 'default-ssh', direction: 'inbound', protocol: 'tcp', port: String(networkInfo.sshPort || 22), source: '0.0.0.0/0, ::/0', action: 'allow', label: 'SSH Access', system: true },
-      { id: 'default-http', direction: 'inbound', protocol: 'tcp', port: '80', source: '0.0.0.0/0, ::/0', action: 'allow', label: 'HTTP', system: true },
-      { id: 'default-https', direction: 'inbound', protocol: 'tcp', port: '443', source: '0.0.0.0/0, ::/0', action: 'allow', label: 'HTTPS', system: true },
+      { id: 'default-ssh', direction: 'inbound', protocol: 'tcp', port: String(networkInfo.sshPort || 22), source: '0.0.0.0/0, ::/0', action: 'allow', label: 'SSH Access', enabled: true, system: true },
+      { id: 'default-http', direction: 'inbound', protocol: 'tcp', port: '80', source: '0.0.0.0/0, ::/0', action: 'allow', label: 'HTTP', enabled: true, system: true },
+      { id: 'default-https', direction: 'inbound', protocol: 'tcp', port: '443', source: '0.0.0.0/0, ::/0', action: 'allow', label: 'HTTPS', enabled: true, system: true },
     ];
   }, [detailPayload, networkInfo.sshPort]);
+
+  const firewallStatus = detailPayload?.firewallStatus || null;
+  const webrtcPresetActive = useMemo(() => {
+    const activeSet = new Set(
+      firewallRules
+        .filter((r) => !r.system && r.enabled !== false && r.direction === 'inbound' && r.action === 'allow')
+        .map((r) => `${String(r.protocol).toLowerCase()}:${String(r.port).trim()}`)
+    );
+    return (
+      activeSet.has('udp:3478') &&
+      activeSet.has('udp:50000-50100') &&
+      activeSet.has('tcp:3478') &&
+      activeSet.has('tcp:5349')
+    );
+  }, [firewallRules]);
+
+  const openAllPresetActive = useMemo(
+    () =>
+      firewallRules.some(
+        (r) =>
+          !r.system &&
+          r.enabled !== false &&
+          r.direction === 'inbound' &&
+          r.action === 'allow' &&
+          String(r.port).trim() === '1024-65535' &&
+          ['tcp+udp', 'all', 'both'].includes(String(r.protocol).toLowerCase())
+      ),
+    [firewallRules]
+  );
 
   const storageInfo = useMemo(() => {
     const st = detailPayload?.storage && typeof detailPayload.storage === 'object' ? detailPayload.storage : {};
@@ -1257,6 +1301,48 @@ export default function DropletDetailView({
       showToast?.(err?.message || 'Could not delete firewall rule.', 'error');
     } finally {
       setFwRemovingId(null);
+    }
+  };
+
+  const handleToggleFirewallRule = async (rule) => {
+    if (!rule?.id) return;
+    const nextEnabled = !(rule.enabled !== false);
+    setFwTogglingId(rule.id);
+    try {
+      const res = await fetch(`/api/cloud/droplets/${encodeURIComponent(dropletId)}/firewall/${encodeURIComponent(rule.id)}`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Could not update firewall rule.');
+      showToast?.(`${rule.label || 'Rule'} ${nextEnabled ? 'enabled' : 'disabled'}.`, 'success');
+      await loadDetail();
+    } catch (err) {
+      showToast?.(err?.message || 'Could not toggle firewall rule.', 'error');
+    } finally {
+      setFwTogglingId(null);
+    }
+  };
+
+  const handleToggleFirewallPreset = async (presetId, nextEnabled, label) => {
+    setFwPresetBusy(presetId);
+    try {
+      const res = await fetch(`/api/cloud/droplets/${encodeURIComponent(dropletId)}/firewall/preset`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ presetId, enabled: nextEnabled }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || `Could not update ${label}.`);
+      showToast?.(`${label} ${nextEnabled ? 'enabled' : 'disabled'} on host firewall.`, 'success');
+      await loadDetail();
+    } catch (err) {
+      showToast?.(err?.message || `Failed to update ${label}.`, 'error');
+    } finally {
+      setFwPresetBusy('');
     }
   };
 
@@ -2367,15 +2453,61 @@ export default function DropletDetailView({
             {/* Firewall Port Rules */}
             <Card>
               <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Shield className="size-4 text-[#1ED760]" aria-hidden="true" />
-                  Inbound &amp; Outbound Firewall Port Rules
-                </CardTitle>
-                <CardDescription>
-                  Manage allowed or denied TCP/UDP ports for this VPS instance
-                </CardDescription>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <CardTitle className="flex items-center gap-2">
+                      <Shield className="size-4 text-[#1ED760]" aria-hidden="true" />
+                      Inbound &amp; Outbound Firewall Port Rules
+                    </CardTitle>
+                    <CardDescription>
+                      Live Linux NAT/firewall enforcement on {networkInfo.ipv4 || 'host'} — listening services auto-open, and rules below toggle real ports
+                    </CardDescription>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={webrtcPresetActive ? 'default' : 'outline'}
+                      disabled={Boolean(fwPresetBusy)}
+                      onClick={() => handleToggleFirewallPreset('webrtc-turn', !webrtcPresetActive, 'WebRTC / STUN-TURN Ports')}
+                    >
+                      {fwPresetBusy === 'webrtc-turn'
+                        ? 'Applying…'
+                        : webrtcPresetActive
+                          ? 'WebRTC / TURN: ON (3478, 5349, 50000-50100)'
+                          : 'Enable WebRTC / TURN (3478, 5349, 50000-50100)'}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={openAllPresetActive ? 'default' : 'outline'}
+                      disabled={Boolean(fwPresetBusy)}
+                      onClick={() => handleToggleFirewallPreset('open-all-public', !openAllPresetActive, 'All Public Ports A–Z')}
+                    >
+                      {fwPresetBusy === 'open-all-public'
+                        ? 'Applying…'
+                        : openAllPresetActive
+                          ? 'All Public Ports (1024-65535): ON'
+                          : 'Enable All Public Ports (1024-65535)'}
+                    </Button>
+                  </div>
+                </div>
               </CardHeader>
               <CardContent className="space-y-4">
+                {(firewallStatus?.autoDetectedPorts?.length > 0 || firewallStatus?.pairedRanges?.length > 0 || firewallStatus?.explicitPorts?.length > 0) && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 text-xs">
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-300">Live Host NAT Active:</span>
+                    {firewallStatus.explicitPorts?.map((p) => (
+                      <Badge key={`exp-${p}`} variant="success" className="font-mono">{p}</Badge>
+                    ))}
+                    {firewallStatus.autoDetectedPorts?.map((p) => (
+                      <Badge key={`auto-${p}`} variant="secondary" className="font-mono">{p} (Auto)</Badge>
+                    ))}
+                    {firewallStatus.pairedRanges?.map((p) => (
+                      <Badge key={`pair-${p}`} variant="secondary" className="font-mono">{p} (TURN Relay)</Badge>
+                    ))}
+                  </div>
+                )}
                 <form
                   onSubmit={handleAddFirewallRule}
                   className="grid grid-cols-1 gap-2.5 rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-3.5 dark:border-neutral-800 dark:bg-neutral-900/40 sm:grid-cols-12"
@@ -2406,6 +2538,8 @@ export default function DropletDetailView({
                     >
                       <option value="tcp">TCP</option>
                       <option value="udp">UDP</option>
+                      <option value="tcp+udp">TCP + UDP</option>
+                      <option value="icmp">ICMP</option>
                     </select>
                   </div>
                   <div className="sm:col-span-2">
@@ -2417,8 +2551,8 @@ export default function DropletDetailView({
                       type="text"
                       value={fwPort}
                       onChange={(e) => setFwPort(e.target.value)}
-                      placeholder="8080"
-                      required
+                      placeholder="3478 or 50000-50100"
+                      required={fwProtocol !== 'icmp'}
                       className="h-9 w-full rounded-lg border border-neutral-200/80 bg-white px-2.5 font-mono text-xs text-neutral-950 outline-none focus:border-[#1ED760] dark:border-neutral-800 dark:bg-neutral-950 dark:text-white"
                     />
                   </div>
@@ -2482,8 +2616,12 @@ export default function DropletDetailView({
                     <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/80">
                       {firewallRules.map((rule) => {
                         const isDeny = String(rule.action || '').toLowerCase() === 'deny';
+                        const isEnabled = rule.enabled !== false;
                         return (
-                          <tr key={rule.id || `${rule.direction}-${rule.protocol}-${rule.port}`}>
+                          <tr
+                            key={rule.id || `${rule.direction}-${rule.protocol}-${rule.port}`}
+                            className={!isEnabled ? 'opacity-55' : undefined}
+                          >
                             <td className="px-3.5 py-2.5 capitalize text-neutral-700 dark:text-neutral-300">
                               {rule.direction || 'inbound'}
                             </td>
@@ -2494,27 +2632,44 @@ export default function DropletDetailView({
                               {rule.source || '0.0.0.0/0, ::/0'}
                             </td>
                             <td className="px-3.5 py-2.5">
-                              <Badge variant={isDeny ? 'destructive' : 'success'} className="uppercase">
-                                {rule.action || 'allow'}
-                              </Badge>
+                              <div className="flex items-center gap-1.5">
+                                <Badge variant={isDeny ? 'destructive' : 'success'} className="uppercase">
+                                  {rule.action || 'allow'}
+                                </Badge>
+                                {!isEnabled && (
+                                  <Badge variant="outline" className="uppercase text-neutral-500">
+                                    Off
+                                  </Badge>
+                                )}
+                              </div>
                             </td>
                             <td className="px-3.5 py-2.5 text-neutral-600 dark:text-neutral-300">
                               {rule.label || 'Custom Rule'}
                             </td>
                             <td className="px-3.5 py-2.5 text-right">
                               {rule.system ? (
-                                <span className="text-[11px] text-neutral-400">Default</span>
+                                <span className="text-[11px] text-neutral-400">Default Open</span>
                               ) : (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  disabled={fwRemovingId === rule.id}
-                                  onClick={() => handleRemoveFirewallRule(rule.id)}
-                                  className="text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                                >
-                                  <Trash2 className="size-3.5" />
-                                  Delete
-                                </Button>
+                                <div className="inline-flex items-center gap-1.5">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={fwTogglingId === rule.id}
+                                    onClick={() => handleToggleFirewallRule(rule)}
+                                  >
+                                    {fwTogglingId === rule.id ? 'Saving…' : isEnabled ? 'Turn Off' : 'Turn On'}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={fwRemovingId === rule.id}
+                                    onClick={() => handleRemoveFirewallRule(rule.id)}
+                                    className="text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                    Delete
+                                  </Button>
+                                </div>
                               )}
                             </td>
                           </tr>

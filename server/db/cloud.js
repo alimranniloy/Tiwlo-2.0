@@ -44,10 +44,12 @@ import {
   buildSshGatewayUsername,
   destroyDropletOnHost,
   formatGatewaySshCommand,
+  getDropletFirewallStatusFromHost,
   getDropletStatsFromHost,
   provisionDropletOnHost,
   resolvePublicSshGatewayHost,
-  setDropletPowerOnHost
+  setDropletPowerOnHost,
+  syncDropletsFirewallOnHost
 } from '../ubuntu/hostProvisionerClient.js';
 import { buildSshRelayMetadata } from '../ubuntu/sshBridgeScripts.js';
 import { listDropletDomainsForUser } from '../ubuntu/dropletDomainService.js';
@@ -154,6 +156,123 @@ function normalizeDetectedOsToCatalogId(rawOs) {
   if (val.startsWith('almalinux-9') || val.startsWith('rocky-9')) return 'almalinux-9';
   if (val.startsWith('fedora-40')) return 'fedora-40';
   return val;
+}
+
+function normalizeFirewallRuleInput(body = {}) {
+  const cleanDir = String(body.direction || 'inbound').trim().toLowerCase() === 'outbound' ? 'outbound' : 'inbound';
+  const rawProto = String(body.protocol || 'tcp').trim().toLowerCase();
+  const cleanProto = ['tcp', 'udp', 'tcp+udp', 'both', 'all', 'icmp'].includes(rawProto)
+    ? (rawProto === 'both' || rawProto === 'all' ? 'tcp+udp' : rawProto)
+    : 'tcp';
+  const rawPort = String(body.port ?? body.portRange ?? body.port_range ?? '').trim();
+  let cleanPort = rawPort.replace(/\s+/g, '').replace(':', '-').slice(0, 32);
+  if (cleanPort.toLowerCase() === 'all' || cleanPort === '*') {
+    cleanPort = '1-65535';
+  }
+  if (cleanProto === 'icmp') {
+    cleanPort = '*';
+  } else {
+    const m = cleanPort.match(/^(\d{1,5})(?:-(\d{1,5}))?$/);
+    if (!m) {
+      throw createInputError('Valid port or port range required (e.g. 3478 or 50000-50100).');
+    }
+    const start = Number.parseInt(m[1], 10);
+    const end = m[2] ? Number.parseInt(m[2], 10) : start;
+    if (start < 1 || end > 65535 || start > end) {
+      throw createInputError('Port numbers must be between 1 and 65535.');
+    }
+    cleanPort = start === end ? String(start) : `${start}-${end}`;
+  }
+  const cleanAction = String(body.action || 'allow').trim().toLowerCase() === 'deny' ? 'deny' : 'allow';
+  const cleanSource = String(body.source ?? body.sourceCidr ?? body.source_cidr ?? '0.0.0.0/0, ::/0').trim().slice(0, 64) || '0.0.0.0/0, ::/0';
+  const cleanDesc = String(body.label ?? body.description ?? '').trim().slice(0, 160);
+  const enabled = body.enabled !== false;
+  return {
+    direction: cleanDir,
+    protocol: cleanProto,
+    portRange: cleanPort,
+    sourceCidr: cleanSource,
+    action: cleanAction,
+    description: cleanDesc,
+    enabled
+  };
+}
+
+function mapFirewallRuleRow(row) {
+  if (!row) return null;
+  const port = row.port || row.port_range || '22';
+  const source = row.source || row.source_cidr || '0.0.0.0/0, ::/0';
+  const action = String(row.action || 'allow').toLowerCase() === 'deny' ? 'deny' : 'allow';
+  const label = row.label || row.description || 'Custom Rule';
+  return {
+    ...row,
+    dropletId: row.droplet_id || row.dropletId,
+    direction: row.direction || 'inbound',
+    protocol: row.protocol || 'tcp',
+    port,
+    portRange: port,
+    source,
+    sourceCidr: source,
+    action,
+    label,
+    description: label,
+    enabled: row.enabled !== false,
+    system: false
+  };
+}
+
+const RESERVED_SINGLE_INBOUND_PORTS = new Set([22, 25, 53, 80, 443, 853, 2222, 5000, 5001, 5432, 6379, 7100, 9443]);
+
+async function ensureDropletFirewallSchema() {
+  await queryPg(`
+    CREATE TABLE IF NOT EXISTS cloud_droplet_firewall_rules (
+      id VARCHAR(64) PRIMARY KEY,
+      droplet_id VARCHAR(64) NOT NULL,
+      user_id VARCHAR(64) NOT NULL,
+      direction VARCHAR(16) NOT NULL DEFAULT 'inbound',
+      protocol VARCHAR(16) NOT NULL DEFAULT 'tcp',
+      port_range VARCHAR(32) NOT NULL,
+      source_cidr VARCHAR(64) NOT NULL DEFAULT '0.0.0.0/0, ::/0',
+      action VARCHAR(16) NOT NULL DEFAULT 'allow',
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      description VARCHAR(160),
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    );
+    ALTER TABLE cloud_droplet_firewall_rules ADD COLUMN IF NOT EXISTS action VARCHAR(16) NOT NULL DEFAULT 'allow';
+    ALTER TABLE cloud_droplet_firewall_rules ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE;
+    CREATE TABLE IF NOT EXISTS cloud_droplet_snapshots (
+      id VARCHAR(64) PRIMARY KEY,
+      droplet_id VARCHAR(64) NOT NULL,
+      user_id VARCHAR(64) NOT NULL,
+      name VARCHAR(120) NOT NULL,
+      size_gb INT DEFAULT 1,
+      status VARCHAR(32) DEFAULT 'available',
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    );
+  `).catch(() => {});
+}
+
+async function syncAllActiveDropletFirewallsToHost() {
+  try {
+    await ensureDropletFirewallSchema();
+    const [dropRes, fwRes] = await Promise.all([
+      queryPg(`SELECT id FROM cloud_droplets WHERE LOWER(COALESCE(status, 'active')) <> 'deleted'`),
+      queryPg(`SELECT * FROM cloud_droplet_firewall_rules WHERE enabled = TRUE ORDER BY created_at ASC`)
+    ]);
+    const byDroplet = new Map();
+    for (const d of dropRes.rows || []) {
+      byDroplet.set(d.id, []);
+    }
+    for (const row of fwRes.rows || []) {
+      if (!byDroplet.has(row.droplet_id)) continue;
+      byDroplet.get(row.droplet_id).push(mapFirewallRuleRow(row));
+    }
+    const payload = Array.from(byDroplet.entries()).map(([dropletId, rules]) => ({ dropletId, rules }));
+    return await syncDropletsFirewallOnHost(payload, { replaceAll: true });
+  } catch (err) {
+    console.warn('[Cloud] Host firewall sync notice:', err?.message || err);
+    return { ok: false, error: err?.message || String(err) };
+  }
 }
 
 export const CloudDB = {
@@ -579,6 +698,8 @@ export const CloudDB = {
       [activityId, userId, `Provisioned ${selectedImage.name} (${selectedRegion.code})`, hostname]
     ).catch(() => {});
 
+    syncAllActiveDropletFirewallsToHost().catch(() => {});
+
     return {
       droplet: billingInit?.droplet || mappedDroplet,
       tenant,
@@ -625,6 +746,7 @@ export const CloudDB = {
     } else if (cleanStatus === 'active') {
       await restoreDropletIpAllocations({ dropletId: id }).catch(() => {});
     }
+    syncAllActiveDropletFirewallsToHost().catch(() => {});
     return mapDroplet(updated);
   },
 
@@ -665,6 +787,8 @@ export const CloudDB = {
       [activityId, userId, `Destroyed droplet and reclaimed ${removed.storage || 'storage'} + IP`, removed.name]
     ).catch(() => {});
 
+    syncAllActiveDropletFirewallsToHost().catch(() => {});
+
     return true;
   },
 
@@ -678,46 +802,36 @@ export const CloudDB = {
     const networkProfile = buildDropletNetworkProfile({ droplet, node });
     const liveStats = await getDropletStatsFromHost(id).catch(() => null);
 
-    await queryPg(`
-      CREATE TABLE IF NOT EXISTS cloud_droplet_firewall_rules (
-        id VARCHAR(64) PRIMARY KEY,
-        droplet_id VARCHAR(64) NOT NULL,
-        user_id VARCHAR(64) NOT NULL,
-        direction VARCHAR(16) NOT NULL DEFAULT 'inbound',
-        protocol VARCHAR(16) NOT NULL DEFAULT 'tcp',
-        port_range VARCHAR(32) NOT NULL,
-        source_cidr VARCHAR(64) NOT NULL DEFAULT '::/0',
-        description VARCHAR(160),
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
-      CREATE TABLE IF NOT EXISTS cloud_droplet_snapshots (
-        id VARCHAR(64) PRIMARY KEY,
-        droplet_id VARCHAR(64) NOT NULL,
-        user_id VARCHAR(64) NOT NULL,
-        name VARCHAR(120) NOT NULL,
-        size_gb INT DEFAULT 1,
-        status VARCHAR(32) DEFAULT 'available',
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
-    `).catch(() => {});
-
-    const [fwRes, snapRes, invRes, ipv6EventsRes, dnsRecords] = await Promise.all([
-      queryPg('SELECT * FROM cloud_droplet_firewall_rules WHERE droplet_id = $1 AND user_id = $2 ORDER BY created_at DESC', [id, userId]).catch(() => ({ rows: [] })),
+    const [fwRes, snapRes, invRes, ipv6EventsRes, dnsRecords, liveFwStatus] = await Promise.all([
+      ensureDropletFirewallSchema().then(() =>
+        queryPg('SELECT * FROM cloud_droplet_firewall_rules WHERE droplet_id = $1 AND user_id = $2 ORDER BY created_at DESC', [id, userId])
+      ).catch(() => ({ rows: [] })),
       queryPg('SELECT * FROM cloud_droplet_snapshots WHERE droplet_id = $1 AND user_id = $2 ORDER BY created_at DESC', [id, userId]).catch(() => ({ rows: [] })),
       queryPg('SELECT * FROM cloud_droplet_invoices WHERE droplet_id = $1 AND user_id = $2 ORDER BY created_at DESC LIMIT 24', [id, userId]).catch(() => ({ rows: [] })),
       queryPg(
         'SELECT * FROM system_ipv6_change_events WHERE droplet_id = $1 OR (droplet_id IS NULL AND node_id = $2) ORDER BY created_at DESC LIMIT 10',
         [id, row.node_id || 'primary-ubuntu-node']
       ).catch(() => ({ rows: [] })),
-      listDropletDomainsForUser({ userId, dropletId: id }).catch(() => [])
+      listDropletDomainsForUser({ userId, dropletId: id }).catch(() => []),
+      getDropletFirewallStatusFromHost(id).catch(() => null)
     ]);
+
+    const userRules = (fwRes.rows || []).map(mapFirewallRuleRow).filter(Boolean);
+    const systemRules = [
+      { id: 'default-ssh', direction: 'inbound', protocol: 'tcp', port: String(droplet.sshPort || 22), source: '0.0.0.0/0, ::/0', action: 'allow', label: 'SSH Access (Gateway)', enabled: true, system: true },
+      { id: 'default-http', direction: 'inbound', protocol: 'tcp', port: '80', source: '0.0.0.0/0, ::/0', action: 'allow', label: 'HTTP Edge Proxy', enabled: true, system: true },
+      { id: 'default-https', direction: 'inbound', protocol: 'tcp', port: '443', source: '0.0.0.0/0, ::/0', action: 'allow', label: 'HTTPS Edge Proxy', enabled: true, system: true },
+      { id: 'default-auto-listen', direction: 'inbound', protocol: 'tcp+udp', port: 'Auto (All Listening Ports)', source: '0.0.0.0/0, ::/0', action: 'allow', label: 'Auto-Forwarded Active Services (Excluding Core Ports)', enabled: true, system: true },
+      { id: 'default-outbound-udp', direction: 'outbound', protocol: 'udp', port: '1-65535', source: '0.0.0.0/0, ::/0', action: 'allow', label: 'Outbound UDP All Open (STUN/TURN/Media Replies)', enabled: true, system: true }
+    ];
 
     return {
       droplet,
       networkProfile,
       liveStats,
       dnsRecords,
-      firewallRules: fwRes.rows,
+      firewallRules: [...systemRules, ...userRules],
+      firewallStatus: liveFwStatus || null,
       snapshots: snapRes.rows,
       invoices: invRes.rows,
       ipv6Events: ipv6EventsRes.rows,
@@ -725,28 +839,114 @@ export const CloudDB = {
     };
   },
 
-  async addDropletFirewallRule(userId, dropletId, { direction = 'inbound', protocol = 'tcp', portRange = '22', sourceCidr = '::/0', description = '' } = {}) {
-    const cleanDir = String(direction).toLowerCase() === 'outbound' ? 'outbound' : 'inbound';
-    const cleanProto = ['tcp', 'udp', 'icmp'].includes(String(protocol).toLowerCase()) ? String(protocol).toLowerCase() : 'tcp';
-    const cleanPort = String(portRange || '').trim().slice(0, 32);
-    if (!/^\d{1,5}([-:]\d{1,5})?$/.test(cleanPort) && cleanProto !== 'icmp') {
-      throw createInputError('Valid port or port range required (e.g. 80 or 8000-8080).');
+  async addDropletFirewallRule(userId, dropletId, body = {}) {
+    await ensureDropletFirewallSchema();
+    const normalized = normalizeFirewallRuleInput(body);
+    if (
+      normalized.direction === 'inbound' &&
+      normalized.action === 'allow' &&
+      !normalized.portRange.includes('-') &&
+      RESERVED_SINGLE_INBOUND_PORTS.has(Number(normalized.portRange))
+    ) {
+      throw createInputError(
+        `Port ${normalized.portRange} is reserved by the Tiwlo platform host (use a custom port or Web Domains / SSH Gateway).`
+      );
     }
     const id = `fw_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const { rows } = await queryPg(
-      `INSERT INTO cloud_droplet_firewall_rules (id, droplet_id, user_id, direction, protocol, port_range, source_cidr, description)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-      [id, dropletId, userId, cleanDir, cleanProto, cleanPort || '*', String(sourceCidr || '::/0').slice(0, 64), String(description || '').slice(0, 160)]
+      `INSERT INTO cloud_droplet_firewall_rules (id, droplet_id, user_id, direction, protocol, port_range, source_cidr, action, enabled, description)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+      [
+        id,
+        dropletId,
+        userId,
+        normalized.direction,
+        normalized.protocol,
+        normalized.portRange,
+        normalized.sourceCidr,
+        normalized.action,
+        normalized.enabled,
+        normalized.description
+      ]
     );
-    return rows[0];
+    const syncResult = await syncAllActiveDropletFirewallsToHost();
+    return { ...mapFirewallRuleRow(rows[0]), hostSync: syncResult };
+  },
+
+  async toggleDropletFirewallRule(userId, dropletId, ruleId, enabled) {
+    await ensureDropletFirewallSchema();
+    const nextEnabled = Boolean(enabled);
+    const { rows } = await queryPg(
+      `UPDATE cloud_droplet_firewall_rules
+       SET enabled = $4
+       WHERE id = $1 AND droplet_id = $2 AND user_id = $3
+       RETURNING *`,
+      [ruleId, dropletId, userId, nextEnabled]
+    );
+    if (!rows[0]) return null;
+    const syncResult = await syncAllActiveDropletFirewallsToHost();
+    return { ...mapFirewallRuleRow(rows[0]), hostSync: syncResult };
+  },
+
+  async applyDropletFirewallPreset(userId, dropletId, { presetId, enabled = true } = {}) {
+    await ensureDropletFirewallSchema();
+    const presets = {
+      'webrtc-turn': [
+        { direction: 'inbound', protocol: 'udp', portRange: '3478', description: 'WebRTC STUN/TURN UDP' },
+        { direction: 'inbound', protocol: 'udp', portRange: '50000-50100', description: 'WebRTC TURN Media Relay UDP' },
+        { direction: 'inbound', protocol: 'tcp', portRange: '3478', description: 'WebRTC STUN/TURN TCP' },
+        { direction: 'inbound', protocol: 'tcp', portRange: '5349', description: 'WebRTC TURNS TLS TCP' }
+      ],
+      'open-all-public': [
+        { direction: 'inbound', protocol: 'tcp+udp', portRange: '1024-65535', description: 'Open All Public Ports A-Z' }
+      ]
+    };
+    const specs = presets[String(presetId || '').trim().toLowerCase()];
+    if (!specs) {
+      throw createInputError('Unknown firewall preset.');
+    }
+
+    const nextEnabled = Boolean(enabled);
+    const updatedRules = [];
+    for (const spec of specs) {
+      const { rows: existing } = await queryPg(
+        `SELECT * FROM cloud_droplet_firewall_rules
+         WHERE droplet_id = $1 AND user_id = $2 AND direction = $3 AND protocol = $4 AND port_range = $5
+         LIMIT 1`,
+        [dropletId, userId, spec.direction, spec.protocol, spec.portRange]
+      );
+      if (existing[0]) {
+        const { rows } = await queryPg(
+          `UPDATE cloud_droplet_firewall_rules SET enabled = $2, action = 'allow', description = $3 WHERE id = $1 RETURNING *`,
+          [existing[0].id, nextEnabled, spec.description]
+        );
+        if (rows[0]) updatedRules.push(mapFirewallRuleRow(rows[0]));
+      } else if (nextEnabled) {
+        const id = `fw_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+        const { rows } = await queryPg(
+          `INSERT INTO cloud_droplet_firewall_rules (id, droplet_id, user_id, direction, protocol, port_range, source_cidr, action, enabled, description)
+           VALUES ($1, $2, $3, $4, $5, $6, '0.0.0.0/0, ::/0', 'allow', TRUE, $7) RETURNING *`,
+          [id, dropletId, userId, spec.direction, spec.protocol, spec.portRange, spec.description]
+        );
+        if (rows[0]) updatedRules.push(mapFirewallRuleRow(rows[0]));
+      }
+    }
+
+    const syncResult = await syncAllActiveDropletFirewallsToHost();
+    return { presetId, enabled: nextEnabled, rules: updatedRules, hostSync: syncResult };
   },
 
   async removeDropletFirewallRule(userId, dropletId, ruleId) {
+    await ensureDropletFirewallSchema();
     const { rowCount } = await queryPg(
       'DELETE FROM cloud_droplet_firewall_rules WHERE id = $1 AND droplet_id = $2 AND user_id = $3',
       [ruleId, dropletId, userId]
     );
-    return rowCount > 0;
+    if (rowCount > 0) {
+      await syncAllActiveDropletFirewallsToHost();
+      return true;
+    }
+    return false;
   },
 
   async createDropletSnapshot(userId, dropletId, name = null) {

@@ -6,11 +6,15 @@ import net from 'node:net';
 import { acceptWebSocketUpgrade, connectWebSocketClient } from './host-daemon/rfc6455.mjs';
 import {
   buildDockerRunArgs,
+  computeDesiredFirewallRules,
   createVpsDaemonServer,
+  parsePortRangeSpec,
+  parseProcNetSocketTable,
   sanitizeAccessUsername,
   sanitizeDropletId,
   sanitizeGatewayUser,
   sanitizeTenantSlug,
+  subtractReservedPorts,
   verifyScryptPassword
 } from './host-daemon/tiwlo-vps-daemon.mjs';
 import {
@@ -349,4 +353,84 @@ test('attachVpsTerminalWebSocket relays public /ssh/:dropletId binary traffic cl
   });
   assert.equal(reply, 'UP:SSH-2.0-Client');
   client.close(1000, 'done');
+});
+
+test('VPS firewall range parser protects platform-reserved ports while preserving WebRTC/TURN ranges', () => {
+  assert.deepEqual(parsePortRangeSpec('3478'), { start: 3478, end: 3478 });
+  assert.deepEqual(parsePortRangeSpec('50000:50100'), { start: 50000, end: 50100 });
+  assert.deepEqual(parsePortRangeSpec('all'), { start: 1, end: 65535 });
+  assert.equal(parsePortRangeSpec('99999'), null);
+
+  assert.deepEqual(subtractReservedPorts('udp', 50000, 50100), [[50000, 50100]]);
+  assert.deepEqual(subtractReservedPorts('tcp', 1, 100), [
+    [1, 21],
+    [23, 24],
+    [26, 52],
+    [54, 79],
+    [81, 100]
+  ]);
+});
+
+test('parseProcNetSocketTable ignores loopback 127.x/::1 and extracts public TCP/UDP listeners', () => {
+  const procTcp = [
+    '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode',
+    '   0: 0100007F:0CEA 00000000:0000 0A 00000000:00000000 00:00000000 00000000   101        0 22929',
+    '   1: 0B00007F:9C9B 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 19927',
+    '   2: 00000000:0D96 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 23761'
+  ].join('\n');
+  const tcpPorts = parseProcNetSocketTable(procTcp, { proto: 'tcp', isV6: false });
+  assert.equal(tcpPorts.has(3306), false);
+  assert.equal(tcpPorts.has(40091), false);
+  assert.equal(tcpPorts.has(3478), true);
+
+  const procUdp = [
+    '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode',
+    '   0: 00000000:0D96 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 100',
+    '   1: 0100007F:14EB 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 101'
+  ].join('\n');
+  const udpPorts = parseProcNetSocketTable(procUdp, { proto: 'udp', isV6: false });
+  assert.equal(udpPorts.has(3478), true);
+  assert.equal(udpPorts.has(5355), false);
+});
+
+test('computeDesiredFirewallRules handles multi-user auto-listen, TURN relay pairing, explicit rules, and outbound deny', () => {
+  const computed = computeDesiredFirewallRules({
+    containers: [
+      {
+        dropletId: 'drp_webrtc',
+        containerName: 'tiwlo-vps-drp_webrtc',
+        containerIp: '172.31.0.4',
+        status: 'active',
+        listening: { tcp: new Set([3478, 5349, 30120]), udp: new Set([3478]) }
+      },
+      {
+        dropletId: 'drp_app',
+        containerName: 'tiwlo-vps-drp_app',
+        containerIp: '172.31.0.2',
+        status: 'active',
+        listening: { tcp: new Set([8080]), udp: new Set([9000]) }
+      }
+    ],
+    firewallByDroplet: {
+      drp_webrtc: [
+        { direction: 'outbound', protocol: 'udp', port: '1900', action: 'deny', enabled: true }
+      ],
+      drp_app: [
+        { direction: 'inbound', protocol: 'tcp+udp', port: '1024-65535', action: 'allow', enabled: true }
+      ]
+    }
+  });
+
+  // drp_webrtc gets its listening TURN ports (3478, 5349, 30120) + auto-paired UDP 50000-50100 BEFORE catch-all!
+  const webrtcUdp = computed.dnatRules.filter((r) => r.dropletId === 'drp_webrtc' && r.proto === 'udp');
+  assert.ok(webrtcUdp.some((r) => r.dportStart === 3478 && r.dportEnd === 3478 && r.targetIp === '172.31.0.4'));
+  assert.ok(webrtcUdp.some((r) => r.dportStart === 50000 && r.dportEnd === 50100 && r.targetIp === '172.31.0.4'));
+
+  // drp_app gets its listening 8080/tcp & 9000/udp AND unclaimed catch-all splits around 3478, 50000-50100, and 5432!
+  const appUdp = computed.dnatRules.filter((r) => r.dropletId === 'drp_app' && r.proto === 'udp');
+  assert.ok(appUdp.some((r) => r.dportStart === 9000 && r.dportEnd === 9000 && r.targetIp === '172.31.0.2'));
+  assert.equal(appUdp.some((r) => r.dportStart <= 50050 && r.dportEnd >= 50050), false);
+  assert.equal(computed.outDenyRules.length, 1);
+  assert.equal(computed.outDenyRules[0].sourceIp, '172.31.0.4');
+  assert.equal(computed.outDenyRules[0].dportStart, 1900);
 });

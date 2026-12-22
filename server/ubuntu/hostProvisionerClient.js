@@ -229,6 +229,20 @@ export async function getDropletStatsFromHost(dropletId, opts = {}) {
   return callHostAgentJson('GET', `/host/v1/droplets/${cleanId}/stats`, null, { timeoutMs: 10000, ...opts });
 }
 
+export async function syncDropletsFirewallOnHost(droplets = [], { replaceAll = true, ...opts } = {}) {
+  return callHostAgentJson(
+    'POST',
+    '/host/v1/droplets/firewall-sync',
+    { droplets, replaceAll },
+    { timeoutMs: 15000, ...opts }
+  );
+}
+
+export async function getDropletFirewallStatusFromHost(dropletId, opts = {}) {
+  const cleanId = encodeURIComponent(String(dropletId || '').trim());
+  return callHostAgentJson('GET', `/host/v1/droplets/${cleanId}/firewall-status`, null, { timeoutMs: 8000, ...opts });
+}
+
 export function resolveHostAgentHttpConfig() {
   const cfg = resolveHostProvisionerConfig();
   if (!cfg.secret) {

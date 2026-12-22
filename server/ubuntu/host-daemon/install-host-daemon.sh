@@ -50,6 +50,7 @@ TIWLO_VPS_IMAGE=${VPS_IMAGE}
 TIWLO_VPS_NETWORK=${VPS_NETWORK}
 TIWLO_TENANTS_ROOT=/srv/tiwlo-tenants
 TIWLO_VPS_REGISTRY_PATH=/var/lib/tiwlo-node/vps-registry.json
+TIWLO_VPS_FIREWALL_PATH=/var/lib/tiwlo-node/vps-firewall.json
 TIWLO_PTY_HELPER_PATH=${LIB_DIR}/pty-exec.py
 TIWLO_DOCKER_BRIDGE_IP=${BRIDGE_IP}
 EOF
@@ -101,6 +102,26 @@ for port in 25 465 587 3333 4444 5555 7777 9999 14433 14444; do
   iptables -C DOCKER-USER -i "${VPS_BRIDGE}" -p tcp --dport "${port}" -j DROP >/dev/null 2>&1 \
     || iptables -I DOCKER-USER 2 -i "${VPS_BRIDGE}" -p tcp --dport "${port}" -j DROP || true
 done
+
+# Create per-VPS inbound DNAT / FORWARD / OUTBOUND chains (populated dynamically by tiwlo-vps-daemon)
+iptables -t nat -N TIWLO-VPS-DNAT >/dev/null 2>&1 || true
+iptables -t nat -C PREROUTING ! -i br-86448030d406 ! -i docker0 ! -i lo -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT >/dev/null 2>&1 \
+  || iptables -t nat -I PREROUTING 1 ! -i br-86448030d406 ! -i docker0 ! -i lo -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT || true
+iptables -t nat -C OUTPUT ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT >/dev/null 2>&1 \
+  || iptables -t nat -I OUTPUT 1 ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT || true
+iptables -t nat -C POSTROUTING -s 172.31.0.0/16 -d 172.31.0.0/16 -j MASQUERADE >/dev/null 2>&1 \
+  || iptables -t nat -A POSTROUTING -s 172.31.0.0/16 -d 172.31.0.0/16 -j MASQUERADE || true
+
+iptables -N TIWLO-VPS-FWD >/dev/null 2>&1 || true
+iptables -N TIWLO-VPS-OUT >/dev/null 2>&1 || true
+iptables -C DOCKER-USER -o "${VPS_BRIDGE}" -j TIWLO-VPS-FWD >/dev/null 2>&1 \
+  || iptables -I DOCKER-USER 1 -o "${VPS_BRIDGE}" -j TIWLO-VPS-FWD || true
+iptables -C DOCKER-USER -i "${VPS_BRIDGE}" -j TIWLO-VPS-OUT >/dev/null 2>&1 \
+  || iptables -I DOCKER-USER 2 -i "${VPS_BRIDGE}" -j TIWLO-VPS-OUT || true
+
+# Keep WebRTC/TURN UDP NAT bindings alive longer on busy streams
+sysctl -w net.netfilter.nf_conntrack_udp_timeout=60 >/dev/null 2>&1 || true
+sysctl -w net.netfilter.nf_conntrack_udp_timeout_stream=180 >/dev/null 2>&1 || true
 FWEOF
 chmod 0700 "${LIB_DIR}/apply-firewall.sh"
 "${LIB_DIR}/apply-firewall.sh"

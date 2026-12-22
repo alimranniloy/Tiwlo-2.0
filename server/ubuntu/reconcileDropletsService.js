@@ -8,7 +8,8 @@ import {
   buildSshGatewayUsername,
   fetchHostNodeHealth,
   reconcileDropletsOnHost,
-  resolveHostProvisionerConfig
+  resolveHostProvisionerConfig,
+  syncDropletsFirewallOnHost
 } from './hostProvisionerClient.js';
 import { allocateInternalDeviceIp, isPublicRoutableIpv4 } from './sshGatewayService.js';
 
@@ -233,6 +234,35 @@ export async function reconcileExistingDropletsWithHost({
         error: lastErr?.message || String(lastErr)
       };
     }
+
+    // Re-apply per-droplet & auto-listen firewall/NAT rules on the host after startup container reconcile
+    try {
+      const fwRowsRes = await runQuery(
+        `SELECT droplet_id, direction, protocol, port_range, source_cidr,
+                COALESCE(action, 'allow') AS action,
+                COALESCE(enabled, TRUE) AS enabled,
+                description
+         FROM cloud_droplet_firewall_rules
+         WHERE COALESCE(enabled, TRUE) = TRUE
+         ORDER BY created_at ASC`
+      ).catch(() => ({ rows: [] }));
+      const byDroplet = new Map(reconcilePayloads.map((p) => [p.dropletId, []]));
+      for (const fw of fwRowsRes.rows || []) {
+        if (!byDroplet.has(fw.droplet_id)) continue;
+        byDroplet.get(fw.droplet_id).push({
+          dropletId: fw.droplet_id,
+          direction: fw.direction || 'inbound',
+          protocol: fw.protocol || 'tcp',
+          port: fw.port_range,
+          source: fw.source_cidr || '0.0.0.0/0',
+          action: fw.action || 'allow',
+          enabled: fw.enabled !== false,
+          label: fw.description || ''
+        });
+      }
+      const fwPayloads = Array.from(byDroplet.entries()).map(([dropletId, rules]) => ({ dropletId, rules }));
+      await syncDropletsFirewallOnHost(fwPayloads, { replaceAll: true }).catch(() => {});
+    } catch {}
   }
 
   return {
