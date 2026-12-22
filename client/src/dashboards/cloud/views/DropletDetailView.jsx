@@ -879,6 +879,8 @@ export default function DropletDetailView({
   const [fwLabel, setFwLabel] = useState('');
   const [fwSubmitting, setFwSubmitting] = useState(false);
   const [fwRemovingId, setFwRemovingId] = useState(null);
+  const [turnCredentials, setTurnCredentials] = useState(null);
+  const [turnCredentialsLoading, setTurnCredentialsLoading] = useState(false);
   const [fwTogglingId, setFwTogglingId] = useState(null);
   const [fwPresetBusy, setFwPresetBusy] = useState('');
 
@@ -1036,20 +1038,6 @@ export default function DropletDetailView({
   }, [detailPayload, networkInfo.sshPort]);
 
   const firewallStatus = detailPayload?.firewallStatus || null;
-  const webrtcPresetActive = useMemo(() => {
-    const activeSet = new Set(
-      firewallRules
-        .filter((r) => !r.system && r.enabled !== false && r.direction === 'inbound' && r.action === 'allow')
-        .map((r) => `${String(r.protocol).toLowerCase()}:${String(r.port).trim()}`)
-    );
-    return (
-      activeSet.has('udp:3478') &&
-      activeSet.has('udp:50000-50100') &&
-      activeSet.has('tcp:3478') &&
-      activeSet.has('tcp:5349')
-    );
-  }, [firewallRules]);
-
   const openAllPresetActive = useMemo(
     () =>
       firewallRules.some(
@@ -1343,6 +1331,24 @@ export default function DropletDetailView({
       showToast?.(err?.message || `Failed to update ${label}.`, 'error');
     } finally {
       setFwPresetBusy('');
+    }
+  };
+
+  const handleLoadTurnCredentials = async () => {
+    setTurnCredentialsLoading(true);
+    try {
+      const res = await fetch(`/api/cloud/droplets/${encodeURIComponent(dropletId)}/turn-credentials`, {
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Could not create TURN credentials.');
+      setTurnCredentials(json);
+      showToast?.('Temporary TURN credentials created.', 'success');
+    } catch (err) {
+      showToast?.(err?.message || 'Could not create TURN credentials.', 'error');
+    } finally {
+      setTurnCredentialsLoading(false);
     }
   };
 
@@ -2467,15 +2473,11 @@ export default function DropletDetailView({
                     <Button
                       type="button"
                       size="sm"
-                      variant={webrtcPresetActive ? 'default' : 'outline'}
-                      disabled={Boolean(fwPresetBusy)}
-                      onClick={() => handleToggleFirewallPreset('webrtc-turn', !webrtcPresetActive, 'WebRTC / STUN-TURN Ports')}
+                      variant="outline"
+                      disabled={turnCredentialsLoading}
+                      onClick={handleLoadTurnCredentials}
                     >
-                      {fwPresetBusy === 'webrtc-turn'
-                        ? 'Applying…'
-                        : webrtcPresetActive
-                          ? 'WebRTC / TURN: ON (3478, 5349, 50000-50100)'
-                          : 'Enable WebRTC / TURN (3478, 5349, 50000-50100)'}
+                      {turnCredentialsLoading ? 'Creating TURN credentials…' : 'Get shared TURN credentials'}
                     </Button>
                     <Button
                       type="button"
@@ -2494,6 +2496,14 @@ export default function DropletDetailView({
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-sm text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/20 dark:text-emerald-100">
+                  Shared Tiwlo TURN runs on the platform host for every VPS. In your WebRTC app, use its temporary ICE credentials; do not forward TURN ports from this droplet.
+                </div>
+                {turnCredentials?.iceServers?.length > 0 && (
+                  <pre className="max-h-64 overflow-auto rounded-xl border border-neutral-200 bg-neutral-950 p-3 text-xs text-neutral-100 dark:border-neutral-800">
+                    {JSON.stringify({ iceServers: turnCredentials.iceServers }, null, 2)}
+                  </pre>
+                )}
                 {(firewallStatus?.autoDetectedPorts?.length > 0 || firewallStatus?.pairedRanges?.length > 0 || firewallStatus?.explicitPorts?.length > 0) && (
                   <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 text-xs">
                     <span className="font-semibold text-emerald-700 dark:text-emerald-300">Live Host NAT Active:</span>

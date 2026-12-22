@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import rateLimit from 'express-rate-limit';
 import { CloudDB } from '../db/cloud.js';
 import { BillingDB } from '../db/billing.js';
@@ -57,6 +58,13 @@ function redirectCreditResult(res, result, origin = new URL(PLATFORM_CONFIG.dash
 }
 
 const router = express.Router();
+
+const turnCredentialLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 12,
+  standardHeaders: true,
+  legacyHeaders: false
+});
 
 const getReqUserId = (req) => {
   return req.activeUser?.id || req.user?.id || req.session?.userId || null;
@@ -194,6 +202,42 @@ router.get('/droplets/:id/detail', async (req, res) => {
   } catch (err) {
     console.error('Error loading droplet detail:', err);
     res.status(500).json({ error: 'Failed to load droplet detail' });
+  }
+});
+
+router.get('/droplets/:id/turn-credentials', turnCredentialLimiter, async (req, res) => {
+  try {
+    const userId = getReqUserId(req);
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const droplet = await CloudDB.getDropletById(req.params.id);
+    if (!droplet || droplet.userId !== userId) return res.status(404).json({ error: 'Droplet not found' });
+    if (String(droplet.status || '').toLowerCase() !== 'active') {
+      return res.status(409).json({ error: 'Turn credentials are available only while the VPS is active.' });
+    }
+
+    const secret = String(process.env.TURN_SHARED_SECRET || '').trim();
+    const hostname = String(process.env.TURN_HOSTNAME || '').trim().toLowerCase();
+    if (!secret || !hostname) return res.status(503).json({ error: 'Shared TURN service is not configured.' });
+
+    const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+    const username = `${expiresAt}:${userId}-${req.params.id}`;
+    const credential = crypto.createHmac('sha1', secret).update(username).digest('base64');
+    res.set('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      expiresAt,
+      iceServers: [{
+        urls: [
+          `turn:${hostname}:3478?transport=udp`,
+          `turn:${hostname}:3478?transport=tcp`
+        ],
+        username,
+        credential
+      }]
+    });
+  } catch (err) {
+    console.error('[Cloud TURN] Could not issue credentials:', err?.message || err);
+    return res.status(500).json({ error: 'Could not issue TURN credentials.' });
   }
 });
 

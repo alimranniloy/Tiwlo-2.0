@@ -132,6 +132,37 @@ services:
       retries: 12
     networks: [tiwlo]
 
+  # Shared authenticated TURN service for every customer VPS. It lives on the
+  # public host network so the UDP relay range is not fragmented by Docker NAT.
+  turn:
+    image: coturn/coturn:4.19.2-r0
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - --log-file=stdout
+      - --listening-ip=${TURN_SERVER_IP:?Set TURN_SERVER_IP to a public server address}
+      - --relay-ip=${TURN_SERVER_IP:?Set TURN_SERVER_IP to a public server address}
+      - --listening-port=3478
+      - --min-port=50000
+      - --max-port=50100
+      - --realm=${TURN_HOSTNAME:-turn.tiwlo.com}
+      - --server-name=${TURN_HOSTNAME:-turn.tiwlo.com}
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SHARED_SECRET:?Set TURN_SHARED_SECRET}
+      - --fingerprint
+      - --no-tls
+      - --no-dtls
+      - --no-cli
+      - --no-loopback-peers
+      - --no-multicast-peers
+      - --user-quota=4
+      - --total-quota=2000
+    healthcheck:
+      test: ["CMD-SHELL", "turnserver -V >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   rust:
     build:
       context: ..
@@ -204,6 +235,8 @@ services:
       SSL_PROVIDER: caddy
       TIWLO_RUST_BACKEND_URL: http://rust:7100
       TIWLO_INTERNAL_IDENTITY_SECRET: ${TIWLO_INTERNAL_IDENTITY_SECRET}
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:?Set TURN_SHARED_SECRET}
+      TURN_HOSTNAME: ${TURN_HOSTNAME:-turn.tiwlo.com}
       # Node is not published; only the private Docker network reaches it.
       TRUSTED_PROXY_CIDRS: loopback,uniquelocal
       DATABASE_URL: postgres://${POSTGRES_USER:-tiwlo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tiwlo_master}

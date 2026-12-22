@@ -31,8 +31,9 @@ const PTY_HELPER_PATH = String(
   process.env.TIWLO_PTY_HELPER_PATH || path.join(__dirname, 'pty-exec.py')
 );
 
-const RESERVED_HOST_TCP_PORTS = new Set([22, 25, 53, 80, 443, 465, 587, 853, 2222, 5000, 5001, 5432, 6379, 7100, 9443]);
-const RESERVED_HOST_UDP_PORTS = new Set([53, 68, 323, 443]);
+const RESERVED_HOST_TCP_PORTS = new Set([22, 25, 53, 80, 443, 465, 587, 853, 2222, 3478, 5000, 5001, 5349, 5432, 6379, 7100, 9443]);
+const RESERVED_HOST_UDP_PORTS = new Set([53, 68, 323, 443, 3478]);
+const RESERVED_HOST_UDP_RANGES = Object.freeze([[50000, 50100]]);
 const VPS_BRIDGE_IFACE = String(process.env.TIWLO_VPS_BRIDGE || 'br-tiwlovps').trim() || 'br-tiwlovps';
 const TURN_SIGNAL_PORTS = new Set([3478, 5349]);
 const WEBRTC_MEDIA_RELAY_RANGE = Object.freeze({ start: 50000, end: 50100 });
@@ -698,7 +699,9 @@ export function subtractBlockedPortIntervals(startPort, endPort, blockedSetOrInt
 
 export function subtractReservedPorts(proto, startPort, endPort) {
   if (proto === 'icmp') return [];
-  const reserved = proto === 'udp' ? RESERVED_HOST_UDP_PORTS : RESERVED_HOST_TCP_PORTS;
+  const reserved = proto === 'udp'
+    ? [...RESERVED_HOST_UDP_PORTS, ...RESERVED_HOST_UDP_RANGES]
+    : RESERVED_HOST_TCP_PORTS;
   return subtractBlockedPortIntervals(startPort, endPort, reserved);
 }
 

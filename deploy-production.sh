@@ -110,7 +110,7 @@ clean_client_build_temp() {
     rm -rf "$ROOT_DIR/client/dist" "$ROOT_DIR/client/.vite" "$ROOT_DIR/.vite" || true
   fi
   if [[ -d "$ROOT_DIR/.git" ]]; then
-    git -C "$ROOT_DIR" clean -fd -e .env -e docker/.env.production -e server_config.local.json -e upload/ || true
+  git -C "$ROOT_DIR" clean -fd -e .env -e docker/.env.production -e server_config.local.json -e upload/ -e server/data/email/ || true
   fi
 }
 
@@ -163,6 +163,17 @@ EOF
   if ! grep -q '^TIWLO_INTERNAL_IDENTITY_SECRET=' "$ENV_FILE"; then
     printf 'TIWLO_INTERNAL_IDENTITY_SECRET=%s\n' "$(openssl rand -hex 32)" >> "$ENV_FILE"
   fi
+  if ! grep -q '^TURN_SHARED_SECRET=.' "$ENV_FILE"; then
+    sed -i '/^TURN_SHARED_SECRET=/d' "$ENV_FILE"
+    printf 'TURN_SHARED_SECRET=%s\n' "$(openssl rand -hex 32)" >> "$ENV_FILE"
+  fi
+  TURN_SERVER_IP="${TURN_SERVER_IP:-${VITE_SERVER_IPV6:-${VITE_SERVER_IPV4:-}}}"
+  if [[ -z "$TURN_SERVER_IP" ]]; then
+    echo "Error: Set TURN_SERVER_IP or VITE_SERVER_IPV6/VITE_SERVER_IPV4 before enabling shared TURN." >&2
+    exit 1
+  fi
+  sed -i '/^TURN_SERVER_IP=/d;/^TURN_HOSTNAME=/d' "$ENV_FILE"
+  printf 'TURN_SERVER_IP=%s\nTURN_HOSTNAME=turn.%s\n' "$TURN_SERVER_IP" "${VITE_PRIMARY_DOMAIN:-tiwlo.com}" >> "$ENV_FILE"
   clean_client_build_temp
   cd "$ROOT_DIR"
   local_dns_v4="127.0.0.1"
