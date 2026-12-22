@@ -105,8 +105,8 @@ done
 
 # Create per-VPS inbound DNAT / FORWARD / OUTBOUND chains (populated dynamically by tiwlo-vps-daemon)
 iptables -t nat -N TIWLO-VPS-DNAT >/dev/null 2>&1 || true
-iptables -t nat -C PREROUTING ! -i br-86448030d406 ! -i docker0 ! -i lo -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT >/dev/null 2>&1 \
-  || iptables -t nat -I PREROUTING 1 ! -i br-86448030d406 ! -i docker0 ! -i lo -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT || true
+iptables -t nat -C PREROUTING -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT >/dev/null 2>&1 \
+  || iptables -t nat -I PREROUTING 1 -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT || true
 iptables -t nat -C OUTPUT ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT >/dev/null 2>&1 \
   || iptables -t nat -I OUTPUT 1 ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT || true
 iptables -t nat -C POSTROUTING -s 172.31.0.0/16 -d 172.31.0.0/16 -j MASQUERADE >/dev/null 2>&1 \

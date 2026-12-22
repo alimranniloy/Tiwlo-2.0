@@ -1012,7 +1012,10 @@ function buildIptablesRestorePayload(computed) {
   const natLines = [
     '*nat',
     ':TIWLO-VPS-DNAT - [0:0]',
-    '-F TIWLO-VPS-DNAT'
+    '-F TIWLO-VPS-DNAT',
+    '-A TIWLO-VPS-DNAT -i lo -j RETURN',
+    '-A TIWLO-VPS-DNAT -i docker0 -j RETURN',
+    '-A TIWLO-VPS-DNAT -i br-+ -j RETURN'
   ];
 
   for (const r of computed.dnatRules) {
@@ -1020,7 +1023,7 @@ function buildIptablesRestorePayload(computed) {
     for (const src of r.sources) {
       const srcFlag = src && src !== '0.0.0.0/0' ? `-s ${src} ` : '';
       natLines.push(
-        `-A TIWLO-VPS-DNAT ! -i ${VPS_BRIDGE_IFACE} ${srcFlag}-p ${r.proto} -m ${r.proto} --dport ${dport} -j DNAT --to-destination ${r.targetIp}:${dport}`
+        `-A TIWLO-VPS-DNAT ${srcFlag}-p ${r.proto} -m ${r.proto} --dport ${dport} -j DNAT --to-destination ${r.targetIp}:${dport}`
       );
     }
   }
@@ -1069,8 +1072,8 @@ function buildIptablesRestorePayload(computed) {
 
 async function ensureIptablesHookJumps() {
   const checks = [
-    ['nat', '-C PREROUTING ! -i br-86448030d406 ! -i docker0 ! -i lo -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT',
-            '-I PREROUTING 1 ! -i br-86448030d406 ! -i docker0 ! -i lo -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT'],
+    ['nat', '-C PREROUTING -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT',
+            '-I PREROUTING 1 -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT'],
     ['nat', '-C OUTPUT ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT',
             '-I OUTPUT 1 ! -d 127.0.0.0/8 -m addrtype --dst-type LOCAL -j TIWLO-VPS-DNAT'],
     ['nat', `-C POSTROUTING -s 172.31.0.0/16 -d 172.31.0.0/16 -j MASQUERADE`,
