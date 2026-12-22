@@ -61,7 +61,14 @@ const router = express.Router();
 
 const turnCredentialLimiter = rateLimit({
   windowMs: 60_000,
-  max: 12,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const turnApiKeyLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 5,
   standardHeaders: true,
   legacyHeaders: false
 });
@@ -205,9 +212,41 @@ router.get('/droplets/:id/detail', async (req, res) => {
   }
 });
 
-router.get('/droplets/:id/turn-credentials', turnCredentialLimiter, async (req, res) => {
+router.post('/droplets/:id/turn-api-key', turnApiKeyLimiter, async (req, res) => {
   try {
     const userId = getReqUserId(req);
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const droplet = await CloudDB.getDropletById(req.params.id);
+    if (!droplet || droplet.userId !== userId) return res.status(404).json({ error: 'Droplet not found' });
+    const issued = await CloudDB.createDropletTurnApiKey(userId, req.params.id);
+    if (!issued) return res.status(404).json({ error: 'Droplet not found' });
+    res.set('Cache-Control', 'no-store');
+    return res.status(201).json({ success: true, ...issued });
+  } catch (err) {
+    console.error('[Cloud TURN] Could not create API key:', err?.message || err);
+    return res.status(500).json({ error: 'Could not create TURN API key.' });
+  }
+});
+
+router.delete('/droplets/:id/turn-api-key', turnApiKeyLimiter, async (req, res) => {
+  try {
+    const userId = getReqUserId(req);
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const revoked = await CloudDB.revokeDropletTurnApiKey(userId, req.params.id);
+    return res.json({ success: true, revoked });
+  } catch (err) {
+    console.error('[Cloud TURN] Could not revoke API key:', err?.message || err);
+    return res.status(500).json({ error: 'Could not revoke TURN API key.' });
+  }
+});
+
+router.get('/droplets/:id/turn-credentials', turnCredentialLimiter, async (req, res) => {
+  try {
+    const authHeader = String(req.get('authorization') || '');
+    const bearerMatch = authHeader.match(/^Bearer\s+(twturn_[A-Za-z0-9_-]{40,64})$/i);
+    const userId = bearerMatch
+      ? await CloudDB.getDropletTurnApiKeyUser(req.params.id, bearerMatch[1])
+      : getReqUserId(req);
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
     const droplet = await CloudDB.getDropletById(req.params.id);
     if (!droplet || droplet.userId !== userId) return res.status(404).json({ error: 'Droplet not found' });

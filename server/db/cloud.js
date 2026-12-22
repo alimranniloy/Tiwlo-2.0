@@ -252,6 +252,20 @@ async function ensureDropletFirewallSchema() {
   `).catch(() => {});
 }
 
+async function ensureDropletTurnApiKeySchema() {
+  await queryPg(`
+    CREATE TABLE IF NOT EXISTS cloud_droplet_turn_api_keys (
+      droplet_id VARCHAR(64) PRIMARY KEY,
+      user_id VARCHAR(64) NOT NULL,
+      token_hash VARCHAR(64) NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      revoked_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_cloud_droplet_turn_api_keys_user
+      ON cloud_droplet_turn_api_keys (user_id);
+  `);
+}
+
 async function syncAllActiveDropletFirewallsToHost() {
   try {
     await ensureDropletFirewallSchema();
@@ -461,6 +475,49 @@ export const CloudDB = {
   async getDropletById(id) {
     const { rows } = await queryPg('SELECT * FROM cloud_droplets WHERE id = $1', [id]);
     return mapDroplet(rows[0]);
+  },
+
+  async createDropletTurnApiKey(userId, dropletId) {
+    await ensureDropletTurnApiKeySchema();
+    const droplet = await this.getDropletById(dropletId);
+    if (!droplet || droplet.userId !== userId) return null;
+    const token = `twturn_${crypto.randomBytes(32).toString('base64url')}`;
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const { rows } = await queryPg(
+      `INSERT INTO cloud_droplet_turn_api_keys (droplet_id, user_id, token_hash, created_at, revoked_at)
+       VALUES ($1, $2, $3, CURRENT_TIMESTAMP, NULL)
+       ON CONFLICT (droplet_id) DO UPDATE
+       SET user_id = EXCLUDED.user_id, token_hash = EXCLUDED.token_hash,
+           created_at = CURRENT_TIMESTAMP, revoked_at = NULL
+       RETURNING created_at`,
+      [dropletId, userId, tokenHash]
+    );
+    return { token, createdAt: rows[0]?.created_at || new Date().toISOString() };
+  },
+
+  async revokeDropletTurnApiKey(userId, dropletId) {
+    await ensureDropletTurnApiKeySchema();
+    const { rowCount } = await queryPg(
+      `UPDATE cloud_droplet_turn_api_keys
+       SET revoked_at = CURRENT_TIMESTAMP
+       WHERE droplet_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
+      [dropletId, userId]
+    );
+    return rowCount > 0;
+  },
+
+  async getDropletTurnApiKeyUser(dropletId, token) {
+    await ensureDropletTurnApiKeySchema();
+    const clean = String(token || '').trim();
+    if (!/^twturn_[A-Za-z0-9_-]{40,64}$/.test(clean)) return null;
+    const tokenHash = crypto.createHash('sha256').update(clean).digest('hex');
+    const { rows } = await queryPg(
+      `SELECT user_id FROM cloud_droplet_turn_api_keys
+       WHERE droplet_id = $1 AND token_hash = $2 AND revoked_at IS NULL
+       LIMIT 1`,
+      [dropletId, tokenHash]
+    );
+    return rows[0]?.user_id || null;
   },
 
   async renameDroplet(userId, id, name) {

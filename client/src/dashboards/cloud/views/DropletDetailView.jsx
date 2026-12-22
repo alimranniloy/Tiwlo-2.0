@@ -881,6 +881,8 @@ export default function DropletDetailView({
   const [fwRemovingId, setFwRemovingId] = useState(null);
   const [turnCredentials, setTurnCredentials] = useState(null);
   const [turnCredentialsLoading, setTurnCredentialsLoading] = useState(false);
+  const [turnApiKey, setTurnApiKey] = useState('');
+  const [turnApiKeyLoading, setTurnApiKeyLoading] = useState(false);
   const [fwTogglingId, setFwTogglingId] = useState(null);
   const [fwPresetBusy, setFwPresetBusy] = useState('');
 
@@ -1349,6 +1351,45 @@ export default function DropletDetailView({
       showToast?.(err?.message || 'Could not create TURN credentials.', 'error');
     } finally {
       setTurnCredentialsLoading(false);
+    }
+  };
+
+  const handleCreateTurnApiKey = async () => {
+    setTurnApiKeyLoading(true);
+    try {
+      const res = await fetch(`/api/cloud/droplets/${encodeURIComponent(dropletId)}/turn-api-key`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.token) throw new Error(json?.error || 'Could not create TURN API key.');
+      setTurnApiKey(json.token);
+      setTurnCredentials(null);
+      showToast?.('Auto-refresh key created. Copy and save it now; it is shown only once.', 'success');
+    } catch (err) {
+      showToast?.(err?.message || 'Could not create TURN API key.', 'error');
+    } finally {
+      setTurnApiKeyLoading(false);
+    }
+  };
+
+  const handleRevokeTurnApiKey = async () => {
+    setTurnApiKeyLoading(true);
+    try {
+      const res = await fetch(`/api/cloud/droplets/${encodeURIComponent(dropletId)}/turn-api-key`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Could not revoke TURN API key.');
+      setTurnApiKey('');
+      showToast?.(json.revoked ? 'TURN API key revoked.' : 'No active TURN API key was found.', 'success');
+    } catch (err) {
+      showToast?.(err?.message || 'Could not revoke TURN API key.', 'error');
+    } finally {
+      setTurnApiKeyLoading(false);
     }
   };
 
@@ -2497,8 +2538,35 @@ export default function DropletDetailView({
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-sm text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/20 dark:text-emerald-100">
-                  Shared Tiwlo TURN runs on the platform host for every VPS. In your WebRTC app, use its temporary ICE credentials; do not forward TURN ports from this droplet.
+                  Shared Tiwlo TURN runs on the platform host for every VPS. Create a backend API key once; your app can fetch fresh ICE credentials automatically before each call. Do not put the API key in browser code.
                 </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" size="sm" variant="outline" disabled={turnApiKeyLoading} onClick={handleCreateTurnApiKey}>
+                    {turnApiKeyLoading ? 'Working…' : 'Create / rotate auto-refresh key'}
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" disabled={turnApiKeyLoading} onClick={handleRevokeTurnApiKey}>
+                    Revoke auto-refresh key
+                  </Button>
+                </div>
+                {turnApiKey && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-100">
+                    <div className="font-semibold">Save this key in your app server environment now. It will not be shown again.</div>
+                    <pre className="mt-2 overflow-auto rounded-lg bg-neutral-950 p-3 text-xs text-neutral-100">{turnApiKey}</pre>
+                    <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => handleCopy('turn-api-key', turnApiKey, 'TURN API key')}>
+                      {copiedKey === 'turn-api-key' ? 'Copied' : 'Copy API key'}
+                    </Button>
+                  </div>
+                )}
+                <details className="rounded-xl border border-neutral-200 p-3 text-xs dark:border-neutral-800">
+                  <summary className="cursor-pointer font-semibold">Backend request example</summary>
+                  <pre className="mt-3 overflow-auto rounded-lg bg-neutral-950 p-3 text-neutral-100">{`const response = await fetch("${globalThis.location?.origin || 'https://tiwlo.com'}/api/cloud/droplets/${encodeURIComponent(dropletId)}/turn-credentials", {
+  headers: { Authorization: "Bearer " + process.env.TIWLO_TURN_API_KEY }
+});
+if (!response.ok) throw new Error("Could not get TURN credentials");
+const { iceServers, expiresAt } = await response.json();
+// Pass iceServers to the browser when creating each RTCPeerConnection.`}</pre>
+                  <p className="mt-2 text-neutral-600 dark:text-neutral-300">Store the key in the app backend environment as <code>TIWLO_TURN_API_KEY</code>. The app gets fresh one-hour TURN credentials automatically on each request.</p>
+                </details>
                 {turnCredentials?.iceServers?.length > 0 && (
                   <pre className="max-h-64 overflow-auto rounded-xl border border-neutral-200 bg-neutral-950 p-3 text-xs text-neutral-100 dark:border-neutral-800">
                     {JSON.stringify({ iceServers: turnCredentials.iceServers }, null, 2)}
