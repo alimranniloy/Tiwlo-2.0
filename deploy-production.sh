@@ -167,13 +167,24 @@ EOF
     sed -i '/^TURN_SHARED_SECRET=/d' "$ENV_FILE"
     printf 'TURN_SHARED_SECRET=%s\n' "$(openssl rand -hex 32)" >> "$ENV_FILE"
   fi
-  TURN_SERVER_IP="${TURN_SERVER_IP:-${VITE_SERVER_IPV6:-${VITE_SERVER_IPV4:-}}}"
-  if [[ -z "$TURN_SERVER_IP" ]]; then
-    echo "Error: Set TURN_SERVER_IP or VITE_SERVER_IPV6/VITE_SERVER_IPV4 before enabling shared TURN." >&2
+  TURN_BIND_IP=""
+  TURN_EXTERNAL_IP=""
+  if [[ -n "${VITE_SERVER_IPV6:-}" ]] && ip -6 -o addr show scope global 2>/dev/null | grep -Fq " ${VITE_SERVER_IPV6}/"; then
+    TURN_BIND_IP="$VITE_SERVER_IPV6"
+    TURN_EXTERNAL_IP="$VITE_SERVER_IPV6"
+  elif [[ -n "${VITE_SERVER_IPV4:-}" ]] && ip -4 -o addr show scope global 2>/dev/null | grep -Fq " ${VITE_SERVER_IPV4}/"; then
+    TURN_BIND_IP="$VITE_SERVER_IPV4"
+    TURN_EXTERNAL_IP="$VITE_SERVER_IPV4"
+  else
+    TURN_BIND_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p' | head -n1 || true)"
+    TURN_EXTERNAL_IP="${VITE_SERVER_IPV4:-}"
+  fi
+  if [[ -z "$TURN_BIND_IP" || -z "$TURN_EXTERNAL_IP" ]]; then
+    echo "Error: Could not resolve TURN bind/public addresses. Set VITE_SERVER_IPV4 or a locally assigned VITE_SERVER_IPV6." >&2
     exit 1
   fi
-  sed -i '/^TURN_SERVER_IP=/d;/^TURN_HOSTNAME=/d' "$ENV_FILE"
-  printf 'TURN_SERVER_IP=%s\nTURN_HOSTNAME=turn.%s\n' "$TURN_SERVER_IP" "${VITE_PRIMARY_DOMAIN:-tiwlo.com}" >> "$ENV_FILE"
+  sed -i '/^TURN_BIND_IP=/d;/^TURN_EXTERNAL_IP=/d;/^TURN_HOSTNAME=/d' "$ENV_FILE"
+  printf 'TURN_BIND_IP=%s\nTURN_EXTERNAL_IP=%s\nTURN_HOSTNAME=turn.%s\n' "$TURN_BIND_IP" "$TURN_EXTERNAL_IP" "${VITE_PRIMARY_DOMAIN:-tiwlo.com}" >> "$ENV_FILE"
   clean_client_build_temp
   cd "$ROOT_DIR"
   local_dns_v4="127.0.0.1"

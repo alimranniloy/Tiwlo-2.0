@@ -140,8 +140,9 @@ services:
     network_mode: host
     command:
       - --log-file=stdout
-      - --listening-ip=${TURN_SERVER_IP:?Set TURN_SERVER_IP to a public server address}
-      - --relay-ip=${TURN_SERVER_IP:?Set TURN_SERVER_IP to a public server address}
+      - --listening-ip=${TURN_BIND_IP:?Set TURN_BIND_IP to a local server address}
+      - --relay-ip=${TURN_BIND_IP:?Set TURN_BIND_IP to a local server address}
+      - --external-ip=${TURN_EXTERNAL_IP:?Set TURN_EXTERNAL_IP}/${TURN_BIND_IP:?Set TURN_BIND_IP}
       - --listening-port=3478
       - --min-port=50000
       - --max-port=50100
