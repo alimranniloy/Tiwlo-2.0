@@ -152,14 +152,11 @@ services:
       - --static-auth-secret=${TURN_SHARED_SECRET:?Set TURN_SHARED_SECRET}
       - --fingerprint
       - --no-tls
-      - --no-dtls
-      - --no-cli
-      - --no-loopback-peers
       - --no-multicast-peers
       - --user-quota=4
       - --total-quota=2000
     healthcheck:
-      test: ["CMD-SHELL", "turnserver -V >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "turnserver --version >/dev/null 2>&1"]
       interval: 30s
       timeout: 5s
       retries: 3
