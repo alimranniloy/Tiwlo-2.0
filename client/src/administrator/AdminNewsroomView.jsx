@@ -62,7 +62,7 @@ export default function AdminNewsroomView({
   });
   const [dnsInfo, setDnsInfo] = useState({
     nameservers: ['dns1.tiwlo.com', 'dns2.tiwlo.com'],
-    ipv4: SERVER_IPV4 || '45.127.246.130',
+    ipv4: SERVER_IPV4 || '45.127.246.164',
     ipv6: SERVER_IPV6 || '',
   });
 
@@ -93,7 +93,7 @@ export default function AdminNewsroomView({
         const d = await dnsRes.json().catch(() => ({}));
         setDnsInfo({
           nameservers: Array.isArray(d.nameservers) && d.nameservers.length ? d.nameservers : ['dns1.tiwlo.com', 'dns2.tiwlo.com'],
-          ipv4: d.ipv4 || SERVER_IPV4 || '45.127.246.130',
+          ipv4: d.ipv4 || SERVER_IPV4 || '45.127.246.164',
           ipv6: d.ipv6 || SERVER_IPV6 || '',
         });
       }

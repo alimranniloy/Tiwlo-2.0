@@ -18,7 +18,7 @@ export const API_ORIGIN =
   (typeof window !== 'undefined' ? window.location.origin : '');
 
 export const DEFAULT_SAFE_HOST = SAFE_HOSTNAME || `safe.${PLATFORM_DOMAIN || 'tiwlo.com'}`;
-export const DEFAULT_SAFE_IPV4 = SERVER_IPV4 || '45.127.246.130';
+export const DEFAULT_SAFE_IPV4 = SERVER_IPV4 || '45.127.246.164';
 export const DEFAULT_SAFE_IPV6 = SERVER_IPV6 || '';
 
 export const SAFEGUARD_SUBVIEWS = [
